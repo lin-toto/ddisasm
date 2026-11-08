@@ -94,6 +94,8 @@ arch.lra_caller_saved(Reg):-
 arch.lra_caller_saved("X30").
 arch.lra_caller_saved("NZCV").
 
+arch.lra_dwarf_register(Reg,I):- arch.lra_register(Reg,I,_), I < 31.
+
 arch.lra_argument_register(Reg):-
     arch.integer_reg_param(Reg,_).
 arch.lra_argument_register("X8").

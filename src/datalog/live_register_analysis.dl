@@ -280,6 +280,54 @@ lra_kill(EA,Reg):-
 .decl lra_live_out(EA:address,Reg:register)
 .decl lra_live_in(EA:address,Reg:register)
 
+.decl lra_eh_module()
+lra_eh_module():- cie_personality(_,Personality,_,_,_), Personality != 0.
+lra_eh_module():- fde_entry(_,_,_,_,_,Lsda), Lsda != 0.
+
+.decl lra_unwind_saved(EA:address,Reg:register)
+lra_unwind_saved(EA,Reg):-
+    lra_instruction(EA), arch.call(EA,_),
+    arch.lra_dwarf_register(Reg,Column),
+    fde_saved_register(Beg,End,Column), EA >= Beg, EA < End.
+
+// A call may unwind out to an unseen caller, including a callback's caller in
+// an external library. The unwinder needs current nonvolatile registers unless
+// CFI saves them elsewhere. This also covers functions with no LSDA or FDE.
+lra_live_out(EA,Reg):-
+    lra_eh_module(), lra_instruction(EA), arch.call(EA,_),
+    arch.lra_register(Reg,_,_), !arch.lra_caller_saved(Reg),
+    !lra_unwind_saved(EA,Reg).
+
+// A saved column may itself hold the CFA or another column's saved value.
+lra_live_out(EA,Reg):-
+    lra_eh_module(), lra_instruction(EA), arch.call(EA,_),
+    fde_unwind_register(Beg,End,Column), EA >= Beg, EA < End,
+    arch.lra_dwarf_register(Reg,Column).
+
+// Opaque DWARF expressions can read registers not named by a simple rule.
+lra_live_out(EA,Reg):-
+    lra_eh_module(), lra_instruction(EA), arch.call(EA,_),
+    fde_unwind_unknown(Beg,End), EA >= Beg, EA < End,
+    arch.lra_register(Reg,_,_).
+
+// A call can resume at its LSDA landing pad, including a call to an external
+// unwinder or a noreturn throw helper. Only nonvolatile registers carry the
+// caller's values along this edge: exception/result registers are set by the
+// unwinder and the remaining caller-saved registers are unspecified.
+.decl lra_exceptional_next(EA:address,LandingPad:address)
+
+lra_exceptional_next(EA,LandingPad):-
+    lra_instruction(EA),
+    arch.call(EA,_),
+    lsda_callsite_addresses(Beg,End,LandingPad),
+    EA >= Beg, EA < End,
+    LandingPad != 0.
+
+lra_live_out(EA,Reg):-
+    lra_exceptional_next(EA,LandingPad),
+    lra_live_in(LandingPad,Reg),
+    !arch.lra_caller_saved(Reg).
+
 lra_live_out(EA,Reg):-
     lra_next(EA,Next),
     lra_live_in(Next,Reg).
