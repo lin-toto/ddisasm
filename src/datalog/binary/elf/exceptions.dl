@@ -141,6 +141,9 @@ fde_instruction_block_offset(FdeAddr,Index,LocalIndex,Block,Offset):-
 
 fde_block_addresses(FdeAddr,StartAdjusted,EndAddrAdjusted):-
     fde_entry(FdeAddr,_,_,Start,EndAddr,_),
+    // Empty ranges cover no block; mapping their endpoints independently
+    // would start CFI in one block and end it in the preceding block.
+    Start < EndAddr,
     (
         refined_block(Start),
         StartAdjusted = Start
