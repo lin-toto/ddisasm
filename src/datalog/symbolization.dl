@@ -2559,7 +2559,10 @@ labeled_ea(EA):-
 
 labeled_ea(TargetEA):-
     // Generate labels for empty symbolic expressions
-    symbolic_expr_from_relocation(_,_,"",_,TargetEA).
+    symbolic_expr_from_relocation(Field,_,"",_,TargetEA),
+    // PC32 switch entries encode S+A-P relative to the table base.
+    // Their raw S+A is not a destination and can fall inside an instruction.
+    !relative_table_relocation(Field).
 
 data_object_boundary(EA):-
     labeled_ea(EA);
