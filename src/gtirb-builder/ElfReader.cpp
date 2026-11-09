@@ -831,6 +831,17 @@ uint64_t ElfReader::getSymbolValue(const LIEF::ELF::Symbol &Symbol)
         // STT_TLS symbols are relative to PT_TLS segment base.
         Value = tlsBaseAddress() + Value;
     }
+    else if(!Relocatable && Symbol.shndx() > 0 && Symbol.shndx() < Elf->sections().size())
+    {
+        // Any other symbol defined in a rebased TLS section (an AArch64 mapping
+        // symbol, a section anchor) holds an address in that section.
+        const LIEF::ELF::Section &Section = Elf->sections()[Symbol.shndx()];
+        auto It = SectionRelocations.find(Section.name());
+        if(Section.has(LIEF::ELF::Section::FLAGS::TLS) && It != SectionRelocations.end())
+        {
+            Value = It->second + (Value - Section.virtual_address());
+        }
+    }
 
     return Value;
 }

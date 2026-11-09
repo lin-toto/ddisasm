@@ -621,6 +621,7 @@ gtirb::SymAttributeSet buildSymbolicExpressionAttributes(
         {"G2", gtirb::SymAttribute::G2},
         {"G3", gtirb::SymAttribute::G3},
         {"LO12", gtirb::SymAttribute::LO12},
+        {"HI12", gtirb::SymAttribute::HI12},
         // MIPS
         {"HI", gtirb::SymAttribute::HI},
         {"LO", gtirb::SymAttribute::LO},
