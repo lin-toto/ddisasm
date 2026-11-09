@@ -1792,3 +1792,5 @@ symbolic_expr_from_relocation(EA,Size,"",Addend,Dest):-
 
 // Outside-section biased bases require a complete, independent use proof.
 #include "riscv_outside_section.dl"
+
+#include "riscv_retained_evidence.dl"
