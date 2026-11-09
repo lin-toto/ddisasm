@@ -1,0 +1,9 @@
+# Caller assertion for relocation-complete data
+
+`--relocation-complete-data` asserts that every pointer to movable program code or data carries a retained relocation. DDisasm does not prove this property. Do not use the flag with literal-address pointers (including integer-to-pointer constants combined with fixed placement) or partially stripped inputs. Merely passing `--emit-relocs` does not establish the assertion.
+
+For ELF ET_EXEC, the binary must retain at least one static REL/RELA section linked to SYMTAB and targeting a loaded section through `sh_info` (for example `.rela.text`). Under the global assertion, candidate words in ordinary data sections without relocations stay numeric instead of receiving heuristic pointer expressions. A scalar-only section need not have its own relocation table. With no retained static tables the new option provides no exemption. Linker-generated `.got`, `.got.plt`, `.dynamic`, other ABI special sections and ABI function-pointer words are excluded. Relocation-bearing words retain their existing interpretation. Without the flag the default behavior is unchanged, including the pre-existing exclusion for unrelocated words in sections with their own static relocation tables. That default has a known limitation: literal-address pointers combined with fixed placement can lack relocations even in a covered section. The new flag does not repair that inherited policy.
+
+Unlike `--allow-ambiguous-data-pointers`, this option does not keep heuristic pointer guesses for those words. Integer sentinels such as `(void*)-1` remain numeric.
+
+SPEC evaluation justification (a caller assertion): compiler-generated C/C++ from unmodified SPEC sources, every link `-no-pie -Wl,--emit-relocs`, no stripping. Record the flag and this justification per benchmark. Pending Lin's decision, this flag must not contribute to final SPEC performance numbers.

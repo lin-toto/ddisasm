@@ -81,6 +81,10 @@ void DisassemblyPass::loadImpl(AnalysisPassResult& Result, const gtirb::Context&
         {
             Options.push_back("allow-ambiguous-data-pointers");
         }
+        if(RelocationCompleteData)
+        {
+            Options.push_back("relocation-complete-data");
+        }
         relations::insert(*Program, "option", Options);
     }
 }

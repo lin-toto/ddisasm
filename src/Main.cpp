@@ -153,6 +153,10 @@ int main(int argc, char **argv)
         "allow-ambiguous-data-pointers",
         "Allow legacy guesses for ELF data words without pointer relocation evidence; "
         "warn about affected objects. Prefer PIE or a link with --emit-relocs.")(
+        "relocation-complete-data",
+        "Assert all movable pointers carry retained relocations; in ordinary ET_EXEC data "
+        "sections keep unrelocated candidate words numeric. Excludes literal-address "
+        "pointers and partially stripped inputs; not a tool-proven property.")(
         "keep-functions,K", po::value<std::vector<std::string>>()->multitoken(),
         "Print the given functions even if they are skipped by default (e.g. _start)")(
         "self-diagnose",
@@ -288,7 +292,8 @@ int main(int argc, char **argv)
     Pipeline.addListener(std::make_shared<DDisasmPipelineListener>());
     Pipeline.push<DisassemblyPass>(vm.count("self-diagnose") != 0, vm.count("ignore-errors") != 0,
                                    vm.count("no-cfi-directives") != 0,
-                                   vm.count("allow-ambiguous-data-pointers") != 0);
+                                   vm.count("allow-ambiguous-data-pointers") != 0,
+                                   vm.count("relocation-complete-data") != 0);
 
     if(vm.count("skip-function-analysis") == 0)
     {
