@@ -35,6 +35,12 @@ own_ie:
 own_ie_lo:
     ldr x2, [x2, :gottprel_lo12:own_tls]
     ldr w3, [x8, x2]
+own_ie_gap:
+    adrp x6, :gottprel:own_tls
+    add x7, x7, #1
+own_ie_gap_lo:
+    ldr x6, [x6, :gottprel_lo12:own_tls]
+    ldr w7, [x8, x6]
 le_hi:
     add x4, x8, :tprel_hi12:own_tls
 le_lo:
@@ -105,7 +111,9 @@ class Arm64TlsTest(unittest.TestCase):
                         expression = self.expression(module, label)
                         self.assertEqual(expression.attributes, attributes, label)
                         self.assertEqual(forwarding.get(expression.symbol, expression.symbol).name, "external_tls")
+                    # The second relaxed pair is not adjacent: the compiler scheduled an ADD between them.
                     for label, attributes in (("own_ie", {A.TPREL, A.G1}), ("own_ie_lo", {A.TPREL, A.G0}),
+                                              ("own_ie_gap", {A.TPREL, A.G1}), ("own_ie_gap_lo", {A.TPREL, A.G0}),
                                               ("le_hi", {A.TPREL, A.HI12}), ("le_lo", {A.TPREL, A.LO12}),
                                               ("wrapper_hi", {A.TPREL, A.HI12}), ("wrapper_lo", {A.TPREL, A.LO12})):
                         expression = self.expression(module, label)

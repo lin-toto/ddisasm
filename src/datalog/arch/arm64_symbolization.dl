@@ -797,16 +797,23 @@ arm64_tls_local_exec_pair(EA_hi,EA_lo,Hi,Lo):-
 
 /**
 Initial-Exec relaxed by the linker: the MOVZ/MOVK pair 'EA_movz', 'EA_movk'
-builds the TP offset 'Value', which is added to the thread pointer.
+builds the TP offset 'Value', which is added to the thread pointer. The
+linker relaxes ADRP and LDR in place, so the pair is linked by def-use, not
+adjacency: compilers schedule other instructions between them.
 */
 .decl arm64_tls_relaxed_initial_exec(EA_movz:address,EA_movk:address,Value:number)
 
-arm64_tls_relaxed_initial_exec(EA_movz,EA_movk,Value):-
-    movz_movk_complete(EA_movz,EA_movk,Value),
-    movz_movk_chain(EA_movz,EA_movk,Reg,Value,3,2),
+arm64_tls_relaxed_initial_exec(EA_movz,EA_movk,High bor Low):-
+    movz_movk_insn(EA_movz,Reg,High,2,"MOVZ"),
+    reg_def_use.def_used(EA_movz,Reg,EA_movk,_),
+    movz_movk_insn(EA_movk,Reg,Low,1,"MOVK"),
     reg_def_use.def_used(EA_movk,Reg,EA_use,_),
     arm64_thread_pointer(EA_tp,Pointer),
     reg_def_use.def_used(EA_tp,Pointer,EA_use,_).
+
+reconstructed_address_fragment(EA_movz,1),
+reconstructed_address_fragment(EA_movk,1):-
+    arm64_tls_relaxed_initial_exec(EA_movz,EA_movk,_).
 
 // Both halves are fragments of one TP offset, not scalar immediates (a zero
 // high part is not a bitmask).
