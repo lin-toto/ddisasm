@@ -97,6 +97,13 @@ namespace gtirb
             typedef std::set<std::string> Type;
         };
 
+        /// Number of needed static symbols recovered past LIEF's RV64 prefix.
+        struct RiscvRecoveredStaticSymbols
+        {
+            static constexpr const char* Name = "riscvRecoveredStaticSymbols";
+            typedef uint64_t Type;
+        };
+
         /// \brief Unresolved RISC-V PC-relative pairs that may not survive relayout.
         /// Entries are {original high address, original low address, reason}.
         struct RiscvUnresolvedPcrelReferences

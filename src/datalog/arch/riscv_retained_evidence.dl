@@ -6,6 +6,11 @@
 .decl riscv_retained_transfer_conflict(EA:address)
 .decl riscv_decoded_transfer(EA:address,Dest:address)
 
+.decl riscv_retained_noop_relocation(Type:symbol)
+riscv_retained_noop_relocation("RELAX").
+// Keep every under-cap binary's existing analysis unchanged.
+riscv_retained_noop_relocation("NONE"):- riscv_recovered_static_symbols(_).
+
 riscv_decoded_transfer(EA,as(Target,address)):-
     instruction_get_operation(EA,Operation),
     (arch.call(EA,Index); arch.jump(EA), arch.jump_operation_op_index(Operation,Index)),
@@ -15,7 +20,7 @@ riscv_retained_transfer_conflict(EA):-
     relocation(EA,Type,Name,Addend,Index,Section,_),
     riscv_control_flow_relocation(Type), elf_static_relocation_section(Section),
     relocation(EA,OtherType,OtherName,OtherAddend,OtherIndex,_,_),
-    OtherType != "RELAX",
+    !riscv_retained_noop_relocation(OtherType),
     (OtherType != Type; OtherName != Name; OtherAddend != Addend; OtherIndex != Index).
 
 riscv_retained_decoded_transfer(EA,Dest):-

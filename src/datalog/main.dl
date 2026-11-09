@@ -184,6 +184,10 @@ Convert between input_reg and register with arch.reg_map
 .decl elf_static_relocation_section(Name:symbol)
 .input elf_static_relocation_section
 
+// Present only when the RV64 reader recovered needed entries beyond LIEF's cap.
+.decl riscv_recovered_static_symbols(Count:unsigned)
+.input riscv_recovered_static_symbols
+
 .decl relocation_size(Type:symbol,Size:unsigned)
 
 /**

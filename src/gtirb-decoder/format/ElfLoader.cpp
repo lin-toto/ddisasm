@@ -49,6 +49,13 @@ void ElfDynamicEntryLoader(const gtirb::Module &Module, souffle::SouffleProgram 
 void ElfSymbolLoader(const gtirb::Module &Module, souffle::SouffleProgram &Program)
 {
     std::vector<relations::Symbol> Symbols;
+    if(auto* Count = Module.getAuxData<gtirb::schema::RiscvRecoveredStaticSymbols>())
+    {
+        auto* Relation = Program.getRelation("riscv_recovered_static_symbols");
+        souffle::tuple Row(Relation);
+        Row << *Count;
+        Relation->insert(Row);
+    }
 
     // Find extra ELF symbol information in aux data.
     auto *SymbolInfo = Module.getAuxData<gtirb::schema::ElfSymbolInfo>();

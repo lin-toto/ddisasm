@@ -31,13 +31,13 @@ riscv_retained_pair_conflict(Hi,Lo):-
 riscv_retained_pair_conflict(Hi,Lo):-
     riscv_retained_pair_candidate(Hi,Lo,_,_),
     relocation(Hi,"PCREL_HI20",Name,Addend,Index,_,_),
-    relocation(Hi,Type2,Name2,Addend2,Index2,_,_), Type2 != "RELAX",
+    relocation(Hi,Type2,Name2,Addend2,Index2,_,_), !riscv_retained_noop_relocation(Type2),
     (Type2 != "PCREL_HI20"; Name2 != Name; Addend2 != Addend; Index2 != Index).
 riscv_retained_pair_conflict(Hi,Lo):-
     riscv_retained_pair_candidate(Hi,Lo,_,_),
     relocation(Lo,Type,Name,Addend,Index,_,_),
     (Type = "PCREL_LO12_I"; Type = "PCREL_LO12_S"),
-    relocation(Lo,Type2,Name2,Addend2,Index2,_,_), Type2 != "RELAX",
+    relocation(Lo,Type2,Name2,Addend2,Index2,_,_), !riscv_retained_noop_relocation(Type2),
     (Type2 != Type; Name2 != Name; Addend2 != Addend; Index2 != Index).
 
 riscv_retained_split_pair(Hi,Lo):-
