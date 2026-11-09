@@ -39,6 +39,15 @@ le_add:
     movq %rax,%rdx
 le_copy:
     addl own_tls@tpoff(%rdx),%edi
+own_ie_add_fs:
+    movq own_tls@GOTTPOFF(%rip),%rsi
+    addq %fs:0,%rsi
+    addl (%rsi),%edi
+own_ie_add_tp:
+    movq own_tls@GOTTPOFF(%rip),%rbp
+    movq %fs:0,%rdx
+    addq %rbp,%rdx
+    addl (%rdx),%edi
     movl $60,%eax
     syscall
     .size _start,.-_start
@@ -97,7 +106,9 @@ class RetainedTlsRelocationsTest(unittest.TestCase):
                     self.assertEqual(forwarding.get(external.symbol, external.symbol).name, "external_tls")
                     # Relaxed IE (movq $imm32,%rcx), LE added to %fs:0 (addq $imm32,%rax) and LE
                     # through a copy of %fs:0 (addl disp32(%rdx),%edi).
-                    for label, field in (("own_ie", 3), ("le_add", 2), ("le_copy", 2)):
+                    # The relaxed IE offset may also be added to %fs:0 or to a copy of the thread pointer.
+                    for label, field in (("own_ie", 3), ("le_add", 2), ("le_copy", 2), ("own_ie_add_fs", 3),
+                                         ("own_ie_add_tp", 3)):
                         local = self.expression(module, label, field)
                         self.assertIsInstance(local, gtirb.SymAddrConst)
                         self.assertEqual(local.attributes, {TPOFF}, label)

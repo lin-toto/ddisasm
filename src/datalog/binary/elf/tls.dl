@@ -527,9 +527,8 @@ tls_relative_operand(EA,Index,Dest,Type):-
 
 // Local Executable (LE) TLS model,
 //   i.e. mov $var@tpoff, %rax
-//        mov %fs:0(%rax), %rdx
+//        mov %fs:0(%rax), %rdx        (or add %fs:0, %rax; or add %rax, TP)
 tls_relative_operand(EA,Index,Dest,Type):-
-    tls_segment_register(Reg),
     (
         binary_isa("X64"),
         Type = "TPOFF"
@@ -539,9 +538,7 @@ tls_relative_operand(EA,Index,Dest,Type):-
     ),
     const_value_reg_used(IndEA,EA,_,OffReg,Offset),
     Offset < 0,
-    instruction_get_op(IndEA,_,Op),
-    op_indirect(Op,Reg,OffReg0,"NONE",_,0,_),
-    reg_map_nullable(OffReg0,OffReg),
+    tls_offset_use(IndEA,OffReg),
     arch.move_reg_imm(EA,OffReg,Offset,Index),
     tls_segment(_,TlsEnd,Align),
     Base = as(@functor_aligned(TlsEnd, max(Align,1)),number),
@@ -585,6 +582,36 @@ tls_relative_operand(EA,Index,Dest,Type):-
     tls_segment(_,TlsEnd,Align),
     Base = as(@functor_aligned(TlsEnd, max(Align,1)),number),
     Dest = as(Base+Offset,address).
+
+/**
+The instruction at 'EA' combines register 'Reg' with the thread pointer, as
+a TP offset: it addresses FS:[Reg] (GS on x86-32), adds FS:[0] to Reg, or
+adds Reg to a register holding the thread pointer.
+*/
+.decl tls_offset_use(EA:address,Reg:register)
+
+tls_offset_use(EA,Reg):-
+    tls_segment_register(Segment),
+    instruction_get_op(EA,_,Op),
+    op_indirect(Op,Segment,Base,"NONE",_,0,_),
+    reg_map_nullable(Base,Mapped),
+    Reg = as(Mapped,register).
+
+tls_offset_use(EA,Reg):-
+    tls_segment_register(Segment),
+    instruction_get_operation(EA,"ADD"),
+    instruction_get_op(EA,_,Op),
+    op_indirect(Op,Segment,"NONE","NONE",_,0,_),
+    instruction_get_op(EA,_,RegOp),
+    op_regdirect_contains_reg(RegOp,Reg).
+
+tls_offset_use(EA,Reg):-
+    tls_thread_pointer(EA_def,Pointer),
+    reg_def_use.def_used(EA_def,Pointer,EA,_),
+    (
+        arch.reg_reg_arithmetic_operation(EA,_,Pointer,Reg,1,0);
+        arch.reg_reg_arithmetic_operation(EA,_,Reg,Pointer,1,0)
+    ).
 
 /**
 Register 'Reg' as defined at 'EA' holds the thread pointer: it is loaded from
