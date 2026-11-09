@@ -1246,7 +1246,7 @@ symbolic_expr_symbol_address(EAHi+InstrOffset,1,Symbol,Target):-
 symbolic_expr(EAHi+InstrOffset,Size,SymbolName,Offset),
 symbolic_expr_symbol_address(EAHi+InstrOffset,1,SymbolName,FinalDest):-
     riscv_split_load(EAHi,EALo,_,Dest),
-    !riscv_ambiguous_split_hi(EAHi),
+    riscv_emittable_split_pair(EAHi,EALo),
     !riscv_split_load_got(EAHi,EALo,_),
     !riscv_outside_section_candidate(EAHi,EALo,_,_,_),
     instruction_immediate_offset(EAHi,1,InstrOffset,Size),
@@ -1299,7 +1299,7 @@ symbolic_expr_symbol_address(EAHi+InstrOffset,1,SymbolName,FinalDest):-
 symbolic_expr(EALo+InstrOffset,Size,SymbolName,0),
 symbolic_expr_symbol_address(EALo+InstrOffset,1,SymbolName,EAHi):-
     riscv_split_load(EAHi,EALo,IndexLo,_),
-    !riscv_ambiguous_split_hi(EAHi),
+    riscv_emittable_split_pair(EAHi,EALo),
     !riscv_outside_section_candidate(EAHi,EALo,_,_,_),
     (
         instruction_immediate_offset(EALo,IndexLo,InstrOffset,Size);
@@ -1314,7 +1314,7 @@ symbolic_expr_symbol_address(EALo+InstrOffset,1,SymbolName,EAHi):-
 symbolic_expr(EALo,4,SymbolName,0),
 symbolic_expr_symbol_address(EALo,1,SymbolName,EAHi):-
     riscv_split_load_zero_addi_alias(EAHi,EALo,_),
-    !riscv_ambiguous_split_hi(EAHi),
+    riscv_emittable_split_pair(EAHi,EALo),
     !symbolic_expr_from_relocation(EALo,_,_,_,_),
     !symbol_minus_symbol_from_relocation(EALo,_,_,_,_,_),
     !symbol_minus_symbol(EALo,_,_,_,_,_),
@@ -1794,3 +1794,5 @@ symbolic_expr_from_relocation(EA,Size,"",Addend,Dest):-
 #include "riscv_outside_section.dl"
 
 #include "riscv_retained_evidence.dl"
+
+#include "riscv_retained_pairs.dl"
