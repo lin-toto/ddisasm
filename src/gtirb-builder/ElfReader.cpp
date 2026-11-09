@@ -1045,16 +1045,19 @@ void ElfReader::recoverRiscvStaticSymbols()
     };
     std::set<uint64_t> Needed, Addresses;
     std::map<uint64_t, std::pair<uint64_t, uint64_t>> TargetSymbols;
-    // Read only retained relocations into allocated input sections. Debug
-    // relocations account for most entries in the very large SPEC tables.
+    // Read retained relocations into allocated input sections. Also retain
+    // dynamic identities solely to reject any cross-namespace collision.
+    // Debug relocations account for most entries in the large SPEC tables.
     for(const auto* S : Sections)
     {
         if((S->type() != Section::TYPE::RELA && S->type() != Section::TYPE::REL)
-           || S->has(Section::FLAGS::ALLOC) || S->link() != SymtabIndex
-           || S->information() >= Sections.size())
+           || S->link() >= Sections.size())
             continue;
-        const auto* Target = Sections[S->information()];
-        if(!Target->has(Section::FLAGS::ALLOC))
+        const bool Dynamic = Sections[S->link()]->type() == Section::TYPE::DYNSYM;
+        const auto* Target = S->information() < Sections.size()
+                                 ? Sections[S->information()] : nullptr;
+        if(!Dynamic && (S->has(Section::FLAGS::ALLOC) || S->link() != SymtabIndex
+                        || !Target || !Target->has(Section::FLAGS::ALLOC)))
             continue;
         const size_t Width = S->type() == Section::TYPE::RELA ? 24 : 16;
         if(S->entry_size() != Width || S->size() % Width)
@@ -1066,9 +1069,19 @@ void ElfReader::recoverRiscvStaticSymbols()
         {
             if(!Scan.read(Bytes.data(), Width))
                 throw ElfReaderException("Cannot read RV64 retained relocation");
-            const uint64_t Index = LE(Bytes.data() + 8, 8) >> 32;
+            const uint64_t Info = LE(Bytes.data() + 8, 8);
+            const uint64_t Index = Info >> 32;
+            RawRelocationIdentity Identity(LE(Bytes.data(), 8), Info,
+                Width == 24 ? LE(Bytes.data() + 16, 8) : 0, Width == 24);
+            if(Dynamic)
+            {
+                DynamicRelocations.insert(Identity);
+                continue;
+            }
             if(Index >= Symtab->size() / 24)
                 throw ElfReaderException("RV64 relocation symbol index out of range");
+            if(Index >= Loaded)
+                RetainedStaticRelocations.emplace(Identity, Target->name());
             if(Index)
             {
                 Needed.insert(Index);
@@ -1429,13 +1442,20 @@ void ElfReader::addAuxData()
             }
         }
 
-        // Static relocations beyond LIEF's symbol prefix have no Symbol object.
-        // Use the original table index, never an ambiguous local symbol name.
-        if(Relocation.purpose() == LIEF::ELF::Relocation::PURPOSE::OBJECT)
+        // Retained ET_EXEC relocations can have LIEF purpose NONE. Authorize
+        // recovery by the exact raw record in a SYMTAB-linked retained table,
+        // never by purpose or a symbol index from another namespace.
+        auto Recovered = RecoveredStaticSymbols.find(Relocation.info());
+        if(Recovered != RecoveredStaticSymbols.end())
         {
-            auto It = RecoveredStaticSymbols.find(Relocation.info());
-            if(It != RecoveredStaticSymbols.end())
-                SymbolName = getVersionedName(It->second);
+            RawRelocationIdentity Identity(
+                Relocation.address(),
+                Relocation.r_info(Elf->header().identity_class()),
+                Relocation.is_rela() ? static_cast<uint64_t>(Relocation.addend()) : 0,
+                Relocation.is_rela());
+            if(RetainedStaticRelocations.count({Identity, SectionName})
+               && !DynamicRelocations.count(Identity))
+                SymbolName = getVersionedName(Recovered->second);
         }
 
         std::string Type = getRelocationType(Relocation);
