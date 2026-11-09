@@ -1044,6 +1044,7 @@ void ElfReader::recoverRiscvStaticSymbols()
         return S;
     };
     std::set<uint64_t> Needed, Addresses;
+    std::map<uint64_t, std::pair<uint64_t, uint64_t>> TargetSymbols;
     // Read only retained relocations into allocated input sections. Debug
     // relocations account for most entries in the very large SPEC tables.
     for(const auto* S : Sections)
@@ -1069,7 +1070,23 @@ void ElfReader::recoverRiscvStaticSymbols()
             if(Index >= Symtab->size() / 24)
                 throw ElfReaderException("RV64 relocation symbol index out of range");
             if(Index)
+            {
                 Needed.insert(Index);
+                auto It = TargetSymbols.find(Index);
+                if(It == TargetSymbols.end())
+                {
+                    std::array<char, 24> SymbolBytes;
+                    Read(Symtab->offset() + 24 * Index, SymbolBytes.data(), SymbolBytes.size());
+                    It = TargetSymbols.emplace(Index, std::make_pair(
+                        LE(SymbolBytes.data() + 6, 2), LE(SymbolBytes.data() + 8, 8))).first;
+                }
+                const auto [SectionIndex, Value] = It->second;
+                // Section-symbol + addend references can name a late leaf
+                // function with no relocations in its own instructions.
+                if(SectionIndex < Sections.size()
+                   && Sections[SectionIndex]->has(Section::FLAGS::EXECINSTR))
+                    Addresses.insert(Value + (Width == 24 ? LE(Bytes.data() + 16, 8) : 0));
+            }
             if(Target->has(Section::FLAGS::EXECINSTR))
                 Addresses.insert(LE(Bytes.data(), 8));
         }

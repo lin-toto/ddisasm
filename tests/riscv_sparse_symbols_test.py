@@ -42,11 +42,17 @@ low:
 unused_tail:
   ret
 .size unused_tail,.-unused_tail
+.type leaf,@function
+leaf:
+  li a0,7
+  ret
+.size leaf,.-leaf
 .data
 .global value
 .type value,@object
 value: .word 7
 .size value,.-value
+leaf_pointer: .quad .text + (leaf - _start)
 '''
 
 
@@ -59,7 +65,8 @@ def move_symbols_past_cap(binary):
         relocations=[(s['sh_offset'],s['sh_size'],s['sh_entsize']) for s in sections
                      if s['sh_type']=='SHT_RELA' and s['sh_link']==sym_index]
     data=bytearray(binary.read_bytes());entries=[data[offset+i*width:offset+(i+1)*width] for i in range(len(symbols))]
-    late=[i for i,s in enumerate(symbols) if s.name in ('worker','target','value','unused_tail')]
+    late_local=[i for i,s in enumerate(symbols) if s.name=='leaf']
+    late=late_local+[i for i,s in enumerate(symbols) if s['st_info']['bind']!='STB_LOCAL']
     early=[i for i in range(len(symbols)) if i not in late]
     first_late=1_000_001
     mapping={old:new for new,old in enumerate(early)}
@@ -74,8 +81,8 @@ def move_symbols_past_cap(binary):
     for i in late:data.extend(entries[i])
     struct.pack_into('<Q',data,header+24,new_offset)
     struct.pack_into('<Q',data,header+32,(first_late+len(late))*width)
-    # sh_info still denotes the first global after removing moved entries.
-    first_global=next(mapping[i] for i in early if symbols[i]['st_info']['bind']!='STB_LOCAL')
+    # Prefix, padding and late leaf are local; every global follows them.
+    first_global=first_late+len(late_local)
     struct.pack_into('<I',data,header+44,first_global)
     binary.write_bytes(data)
     return {s.name:s['st_value'] for s in symbols},mapping[next(i for i,s in enumerate(symbols) if s.name=='unused_tail')]
@@ -110,6 +117,7 @@ class SparseSymbolTests(unittest.TestCase):
             loaded=rows('symbol')
             self.assertFalse(any(r[6]=='.symtab' and int(r[7])==unused for r in loaded))
             self.assertTrue(any(r[0]==hex(addresses['worker']) and r[2]=='FUNC' for r in loaded))
+            self.assertTrue(any(r[0]==hex(addresses['leaf']) and r[2]=='FUNC' for r in loaded))
 
 
 if __name__=='__main__':unittest.main(verbosity=2)
