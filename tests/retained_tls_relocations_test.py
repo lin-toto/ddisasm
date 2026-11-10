@@ -57,6 +57,14 @@ own_ie_stored_tp:
     movq %fs:0,%r14
     addq %r14,%rsi
     movq %rsi,sink(%rip)
+own_ie_spilled:
+    movq own_tls@GOTTPOFF(%rip),%rax
+    movq %rax,%rsi
+    movq %rax,-8(%rsp)
+    addq %fs:0,%rsi
+    movq %rsi,sink(%rip)
+    movq -8(%rsp),%rax
+    addl %fs:(%rax),%edi
     movl $60,%eax
     syscall
     .size _start,.-_start
@@ -122,7 +130,8 @@ class RetainedTlsRelocationsTest(unittest.TestCase):
                     # The relaxed IE offset may also be added to %fs:0 or to a copy of the thread pointer,
                     # also when the resulting address is only stored, never dereferenced.
                     for label, field in (("own_ie", 3), ("le_add", 2), ("le_copy", 2), ("own_ie_add_fs", 3),
-                                         ("own_ie_add_tp", 3), ("own_ie_stored_fs", 3), ("own_ie_stored_tp", 3)):
+                                         ("own_ie_add_tp", 3), ("own_ie_stored_fs", 3), ("own_ie_stored_tp", 3),
+                                         ("own_ie_spilled", 3)):
                         local = self.expression(module, label, field)
                         self.assertIsInstance(local, gtirb.SymAddrConst)
                         self.assertEqual(local.attributes, {TPOFF}, label)
