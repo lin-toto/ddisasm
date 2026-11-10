@@ -536,10 +536,12 @@ tls_relative_operand(EA,Index,Dest,Type):-
         binary_isa("X86"),
         Type = "NTPOFF"
     ),
-    const_value_reg_used(IndEA,EA,_,OffReg,Offset),
-    Offset < 0,
     tls_offset_use(IndEA,OffReg),
+    // Not const_value_reg_used: value analysis skips a mov whose register never
+    // feeds an address, as when the TLS address is only passed or stored.
+    reg_def_use.def_used(EA,OffReg,IndEA,_),
     arch.move_reg_imm(EA,OffReg,Offset,Index),
+    Offset < 0,
     tls_segment(_,TlsEnd,Align),
     Base = as(@functor_aligned(TlsEnd, max(Align,1)),number),
     Dest = as(Base+Offset,address).
