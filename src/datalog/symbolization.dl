@@ -2647,6 +2647,31 @@ relative_table_relocation(EA):-
     elf_static_relocation_section(Section),
     symbol_minus_symbol(EA,4,_,_,_,_).
 
+// A retained RIP-relative reference can point inside an indivisible PC32
+// switch entry (for example, the following byte array minus one). An integral
+// label cannot follow IR relayout; anchor the expression to the entry instead.
+.decl relocated_table_byte_pointer(Field:address,Entry:address,Offset:number)
+
+relocated_table_byte_pointer(EA+FieldOffset,Entry,as(Dest,number)-as(Entry,number)):-
+    binary_format("ELF"), binary_isa("X64"), binary_type("EXEC"),
+    code(EA), pc_relative_operand(EA,Index,Dest),
+    instruction_displacement_offset(EA,Index,FieldOffset,4),
+    relocation(EA+FieldOffset,"PC32","",_,_,Section,_),
+    elf_static_relocation_section(Section),
+    symbolic_expr_from_relocation(EA+FieldOffset,4,"",0,Dest),
+    !relocation_target_symbol(Dest,_),
+    bounded_pc32_jump_table_entry(Entry,TableStart,TableStart),
+    relative_table_relocation(Entry),
+    Entry < Dest, Dest < Entry+4.
+
+labeled_ea(Entry):-
+    relocated_table_byte_pointer(_,Entry,_).
+
+symbolic_expr(Field,4,Name,Offset),
+symbolic_expr_symbol_address(Field,1,Name,Entry):-
+    relocated_table_byte_pointer(Field,Entry,Offset),
+    best_symexpr_symbol(Entry,Name,"Beg").
+
 // A linked local transfer can retain a relocation to function+offset while
 // the decoded destination is a distinct block. Rewriters move that block
 // independently; preserve its identity rather than the old byte distance.
@@ -2702,6 +2727,7 @@ symbolic_expr(EA,Size,Symbol,Offset),
 symbolic_expr_symbol_address(EA,1,Symbol,TargetEA):-
     symbolic_expr_from_relocation(EA,Size,"",Offset,TargetEA),
     !relative_table_relocation(EA),
+    !relocated_table_byte_pointer(EA,_,_),
     best_symexpr_symbol(TargetEA,Symbol,_).
 
 symbolic_expr_symbol_minus_symbol(EA,Size,SymbolName1,SymbolName2,Scale,Offset):-
