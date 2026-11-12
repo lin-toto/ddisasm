@@ -443,6 +443,8 @@ riscv_absolute_split_load(EAHi,EALo,IndexLo,Dest):-
 // or scalar-logic use) can still override an exact-symbol coincidence.
 riscv_symbolic_absolute_split_load(EAHi,EALo,IndexLo,Dest):-
     riscv_absolute_split_load(EAHi,EALo,IndexLo,Dest),
+    !elf_absolute_operand_without_relocation(EAHi,1),
+    !elf_absolute_operand_without_relocation(EALo,IndexLo),
     symbolic_operand(EAHi,1,Dest,_),
     (
         !code(Dest)
@@ -698,11 +700,29 @@ split_load_operand(EAHi,1,Dest):-
 split_load_operand(EALo,IndexLo,Dest):-
     riscv_split_load(_,EALo,IndexLo,Dest).
 
+// RV64 absolute HI/LO fields occupy the instruction start. Identify uncovered
+// fields from decoded operands, independently of recursive split-load analysis.
+// Only the absolute-pair rules and shared generic EXEC rule consult this gate;
+// PC-relative, GOT, GP and TLS inference keep their existing rules. Inputs
+// without retained relocations also keep their existing inference.
+elf_absolute_operand_without_relocation(EA,Index):-
+    binary_format("ELF"), binary_isa("RISCV64"), binary_type("EXEC"),
+    elf_static_relocation_section(_),
+    (
+        instruction_immediate_offset(EA,Index,_,_);
+        instruction_displacement_offset(EA,Index,_,_);
+        // ADDI's zero-immediate alias has no decoded immediate operand.
+        instruction(EA,4,_,"MV",_,_,0,0,_,_), Index = 1
+    ),
+    !relocation(EA,_,_,_,_,_,_).
+
 split_load_operand(EAHi,1,Dest):-
-    riscv_absolute_split_load(EAHi,_,_,Dest).
+    riscv_absolute_split_load(EAHi,_,_,Dest),
+    !elf_absolute_operand_without_relocation(EAHi,1).
 
 split_load_operand(EALo,IndexLo,Dest):-
-    riscv_absolute_split_load(_,EALo,IndexLo,Dest).
+    riscv_absolute_split_load(_,EALo,IndexLo,Dest),
+    !elf_absolute_operand_without_relocation(EALo,IndexLo).
 
 .decl riscv_pcrel_plt_call(EAHi:address,EALo:address,Symbol:symbol)
 
