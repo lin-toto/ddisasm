@@ -112,6 +112,13 @@ namespace gtirb
             typedef std::vector<std::tuple<uint64_t, uint64_t, std::string>> Type;
         };
 
+        /// Anchor symbols whose entire emitted LO group has retained ELF proof.
+        struct RiscvRetainedPcrelAnchors
+        {
+            static constexpr const char* Name = "riscvRelocationBackedPcrelAnchors";
+            typedef std::set<gtirb::UUID> Type;
+        };
+
         /// \brief Auxiliary data describing a binary's dynamic entries.
         struct DynamicEntries
         {

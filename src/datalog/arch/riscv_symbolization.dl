@@ -84,6 +84,17 @@ riscv_control_flow_relocation("RVC_JUMP").
 
 .decl riscv_relocation_target(EA:address,Dest:address)
 
+// Preserve exact original symbol-table addresses for the C++ proof producer.
+// The input symbol relation is otherwise discarded in normal (non-debug) runs.
+.decl riscv_retained_pcrel_symbol(Index:unsigned,Base:address)
+.output riscv_retained_pcrel_symbol
+riscv_retained_pcrel_symbol(Index,Base):-
+    relocation(_,Type,Name,_,Index,Section,"RELA"),
+    (Type = "PCREL_LO12_I"; Type = "PCREL_LO12_S"),
+    elf_static_relocation_section(Section),
+    symbol(Base,_,_,_,_,SectionIndex,".symtab",Index,Name),
+    SectionIndex != 0.
+
 riscv_relocation_target(EA,Dest):-
     relocation(EA,Type,Symbol,Addend,SymbolIndex,_,_),
     riscv_control_flow_relocation(Type),

@@ -73,6 +73,7 @@ void registerAuxDataTypes()
     gtirb::AuxDataContainer::registerAuxDataType<LiveRegisterSetsHigh>();
     gtirb::AuxDataContainer::registerAuxDataType<LiveRegisterFlagRule>();
     gtirb::AuxDataContainer::registerAuxDataType<RiscvUnresolvedPcrelReferences>();
+    gtirb::AuxDataContainer::registerAuxDataType<RiscvRetainedPcrelAnchors>();
     gtirb::AuxDataContainer::registerAuxDataType<PeLoadConfig>();
     gtirb::AuxDataContainer::registerAuxDataType<PeImportedSymbols>();
     gtirb::AuxDataContainer::registerAuxDataType<PeExportedSymbols>();

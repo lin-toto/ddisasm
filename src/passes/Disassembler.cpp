@@ -1937,6 +1937,63 @@ void removePreviousModuleContent(gtirb::Module &Module)
         }
     }
 }
+// A register may carry an AUIPC value through a copy or spill/reload. Preserve
+// exact relocation provenance for the printer, without authorizing inferred
+// members of the same physical HI group through another symbol alias.
+void buildRiscvRetainedPcrelAnchors(gtirb::Module &Module, souffle::SouffleProgram &Program)
+{
+    const auto *Arch = Module.getAuxData<gtirb::schema::ArchInfo>();
+    if(Module.getFileFormat() != gtirb::FileFormat::ELF || !Arch
+       || !Arch->count("ISA") || (Arch->at("ISA") != "RISCV32" && Arch->at("ISA") != "RISCV64"))
+        return;
+    std::set<gtirb::UUID> Proven;
+    const auto *Relocs = Module.getAuxData<gtirb::schema::Relocations>();
+    const auto *Sections = Module.getAuxData<gtirb::schema::ElfStaticRelocationSections>();
+    if(Relocs && Sections && !Sections->empty())
+    {
+        std::map<uint64_t, uint64_t> SymbolAddresses;
+        for(auto &Row : *Program.getRelation("riscv_retained_pcrel_symbol"))
+        {
+            uint64_t Index, Address;
+            Row >> Index >> Address;
+            SymbolAddresses.emplace(Index, Address);
+        }
+        std::map<uint64_t, std::set<uint64_t>> Targets;
+        std::set<uint64_t> Conflicts;
+        for(const auto &[EA, Type, Name, Addend, Index, Section, Format] : *Relocs)
+        {
+            if((Type == "PCREL_LO12_I" || Type == "PCREL_LO12_S")
+               && Format == "RELA" && Sections->count(Section) && SymbolAddresses.count(Index))
+                Targets[EA].insert(SymbolAddresses.at(Index) + Addend);
+            else if(Type != "RELAX" && Type != "NONE")
+                Conflicts.insert(EA);
+        }
+        std::map<gtirb::Addr, std::set<gtirb::UUID>> Anchors;
+        std::set<gtirb::Addr> Unproven;
+        for(auto SEE : Module.symbolic_expressions())
+        {
+            const auto *Low = std::get_if<gtirb::SymAddrConst>(&SEE.getSymbolicExpression());
+            if(!Low || !Low->Attributes.count(gtirb::SymAttribute::PCREL)
+               || !Low->Attributes.count(gtirb::SymAttribute::LO) || !Low->Sym
+               || !Low->Sym->getAddress())
+                continue;
+            auto High = *Low->Sym->getAddress();
+            Anchors[High].insert(Low->Sym->getUUID());
+            auto Base = SEE.getByteInterval()->getAddress();
+            auto EA = Base ? static_cast<uint64_t>(*Base) + SEE.getOffset() : 0;
+            auto Witness = Targets.find(EA);
+            if(!Base || Low->Offset || !Low->Sym->getReferent<gtirb::CodeBlock>()
+               || Conflicts.count(EA) || Witness == Targets.end()
+               || Witness->second != std::set<uint64_t>{static_cast<uint64_t>(High)})
+                Unproven.insert(High);
+        }
+        for(const auto &[High, Symbols] : Anchors)
+            if(!Unproven.count(High))
+                Proven.insert(Symbols.begin(), Symbols.end());
+    }
+    Module.addAuxData<gtirb::schema::RiscvRetainedPcrelAnchors>(std::move(Proven));
+}
+
 void disassembleModule(gtirb::Context &Context, gtirb::Module &Module,
                        souffle::SouffleProgram &Program, bool SelfDiagnose)
 {
@@ -1966,6 +2023,7 @@ void disassembleModule(gtirb::Context &Context, gtirb::Module &Module,
     removeSymbolVersionsFromNames(Module);
     buildArchInfo(Module, Program);
     buildRiscvUnresolvedPcrelReferences(Module, Program);
+    buildRiscvRetainedPcrelAnchors(Module, Program);
     if(Module.getISA() == gtirb::ISA::ARM)
     {
         shiftThumbBlocks(Module);
