@@ -491,7 +491,15 @@ symbol_minus_symbol_candidate(EA,4,TableStart,Dest,1,0):-
     arch.extend_load(LoadEA,1,32),
     value_reg(AddEA,_,LoadEA,Reg,1,as(TableStart,number),_),
     Reg != "NONE", code(AddEA),
-    jump_table_max(TableStart,End),
+    (
+        jump_table_max(TableStart,End)
+        ;
+        // Some callers already constrain the index. The original object
+        // extent still bounds the retained PC32 table precisely.
+        defined_symbol(TableStart,TableSize,"OBJECT",_,_,_,_,_,_),
+        TableSize >= 4, TableSize % 4 = 0,
+        End = TableStart+TableSize-4
+    ),
     EA = range(TableStart,End+4,4),
     relocation(TableStart,"PC32",_,_,_,Section,_),
     relocation(EA,"PC32",_,_,_,Section,_),

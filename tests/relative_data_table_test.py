@@ -44,8 +44,11 @@ table:
 
 
 class RelativeDataTableTest(unittest.TestCase):
-    def lift(self, root, retained=True, bounded=True, forward=False):
+    def lift(self, root, retained=True, bounded=True, forward=False, object_size=None):
         source = SOURCE
+        if object_size is not None:
+            source = source.replace('table:\n',
+                                    '.type table,@object\n    .size table,'+str(object_size)+'\ntable:\n')
         if forward:
             start = source.index('    .section .rodata.str1.1')
             middle = source.index('    .section .rodata,"a"')
@@ -75,10 +78,16 @@ class RelativeDataTableTest(unittest.TestCase):
     def test_forward_relative_data_targets_survive_relayout(self):
         self.check_relayout(forward=True)
 
-    def check_relayout(self, forward):
+    def test_symbol_bounded_data_targets_survive_relayout(self):
+        self.check_relayout(forward=False, bounded=False, object_size=12)
+
+    def test_forward_symbol_bounded_data_targets_survive_relayout(self):
+        self.check_relayout(forward=True, bounded=False, object_size=12)
+
+    def check_relayout(self, forward, bounded=True, object_size=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            ir = self.lift(root, forward=forward)
+            ir = self.lift(root, forward=forward, bounded=bounded, object_size=object_size)
             module = ir.modules[0]
             table, entries = self.entries(module)
             for index, expression in enumerate(entries):
@@ -104,6 +113,18 @@ class RelativeDataTableTest(unittest.TestCase):
     def test_unbounded_access_preserves_existing_inference(self):
         with tempfile.TemporaryDirectory() as directory:
             _, entries = self.entries(self.lift(Path(directory), bounded=False).modules[0])
+            self.assertTrue(all(not isinstance(e, gtirb.SymAddrAddr) for e in entries))
+
+    def test_symbol_bound_does_not_extend_to_following_word(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, entries = self.entries(self.lift(Path(directory), bounded=False, object_size=8).modules[0])
+            self.assertTrue(all(isinstance(e, gtirb.SymAddrAddr) for e in entries[:2]))
+            self.assertNotIsInstance(entries[2], gtirb.SymAddrAddr)
+
+    def test_symbol_bound_requires_retained_relocations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, entries = self.entries(self.lift(Path(directory), bounded=False,
+                                               object_size=12, retained=False).modules[0])
             self.assertTrue(all(not isinstance(e, gtirb.SymAddrAddr) for e in entries))
 
 
