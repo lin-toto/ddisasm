@@ -44,8 +44,25 @@ table:
 
 
 class RelativeDataTableTest(unittest.TestCase):
-    def lift(self, root, retained=True, bounded=True, forward=False, object_size=None):
+    def lift(self, root, retained=True, bounded=True, forward=False, object_size=None,
+             returned=False, narrow_add=False):
         source = SOURCE
+        if returned:
+            source = source.replace('    lea table(%rip),%rdx\n    movslq (%rdx,%rax,4),%rdi\n'
+                                    '    add %rdx,%rdi\n    movzbl (%rdi),%eax',
+                                    '    call lookup\n    movzbl (%rax),%eax')
+            helper = '''
+    .type lookup,@function
+lookup:
+    lea table(%rip),%rdx
+    movslq (%rdx,%rax,4),%rax
+    add %rdx,%rax
+    ret
+    .size lookup,.-lookup
+'''
+            if narrow_add:
+                helper = helper.replace('add %rdx,%rax', 'add %edx,%eax')
+            source = source.replace('    .section .rodata.str1.1', helper+'    .section .rodata.str1.1')
         if object_size is not None:
             source = source.replace('table:\n',
                                     '.type table,@object\n    .size table,'+str(object_size)+'\ntable:\n')
@@ -84,10 +101,17 @@ class RelativeDataTableTest(unittest.TestCase):
     def test_forward_symbol_bounded_data_targets_survive_relayout(self):
         self.check_relayout(forward=True, bounded=False, object_size=12)
 
-    def check_relayout(self, forward, bounded=True, object_size=None):
+    def test_returned_data_targets_survive_relayout(self):
+        self.check_relayout(forward=False, bounded=False, object_size=12, returned=True)
+
+    def test_forward_returned_data_targets_survive_relayout(self):
+        self.check_relayout(forward=True, bounded=False, object_size=12, returned=True)
+
+    def check_relayout(self, forward, bounded=True, object_size=None, returned=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            ir = self.lift(root, forward=forward, bounded=bounded, object_size=object_size)
+            ir = self.lift(root, forward=forward, bounded=bounded, object_size=object_size,
+                           returned=returned)
             module = ir.modules[0]
             table, entries = self.entries(module)
             for index, expression in enumerate(entries):
@@ -125,6 +149,12 @@ class RelativeDataTableTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             _, entries = self.entries(self.lift(Path(directory), bounded=False,
                                                object_size=12, retained=False).modules[0])
+            self.assertTrue(all(not isinstance(e, gtirb.SymAddrAddr) for e in entries))
+
+    def test_returned_data_requires_full_pointer_addition(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, entries = self.entries(self.lift(Path(directory), bounded=False,
+                object_size=12, returned=True, narrow_add=True).modules[0])
             self.assertTrue(all(not isinstance(e, gtirb.SymAddrAddr) for e in entries))
 
 

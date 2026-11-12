@@ -489,8 +489,18 @@ symbol_minus_symbol_candidate(EA,4,TableStart,Dest,1,0):-
     binary_format("ELF"), binary_isa("X64"), binary_type("EXEC"),
     jump_table_element_access(LoadEA,4,TableStart,_),
     arch.extend_load(LoadEA,1,32),
-    value_reg(AddEA,_,LoadEA,Reg,1,as(TableStart,number),_),
-    Reg != "NONE", code(AddEA),
+    (
+        value_reg(AddEA,_,LoadEA,Reg,1,as(TableStart,number),_), Reg != "NONE"
+        ;
+        // A returned pointer need not enter used-for-address value analysis.
+        // The local def-use chain still proves the full-width base addition.
+        reg_def_use.def_used(LoadEA,LoadReg,AddEA,_),
+        const_value_reg_used(AddEA,_,_,BaseReg,as(TableStart,number)),
+        arch.reg_reg_arithmetic_operation(AddEA,_,LoadReg,BaseReg,1,0),
+        instruction_get_dest_op(AddEA,_,DstOp), op_regdirect(DstOp,DstReg),
+        arch.register_size_bytes(DstReg,8)
+    ),
+    code(AddEA),
     (
         jump_table_max(TableStart,End)
         ;
