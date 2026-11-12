@@ -1785,8 +1785,9 @@ symbolic_expr_from_relocation(EA,Size,Symbol,Addend,Dest):-
     Dest = as(as(SymAddr,number)+Addend,address).
 
 // Duplicate local labels (for example assembler-generated .L0 symbols for
-// %pcrel_lo) must be selected by address, not by name.
-symbolic_expr_from_relocation(EA,Size,"",Addend,Dest):-
+// %pcrel_lo) must be selected by address, not by name. Dest already includes
+// the relocation addend; the replacement symbol at Dest must not add it again.
+symbolic_expr_from_relocation(EA,Size,"",0,Dest):-
     binary_format("ELF"),
     relocation(EA,Type,Symbol,Addend,SymbolIndex,_,"RELA"),
     riscv_relocation_width(Type,Size),
