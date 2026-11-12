@@ -45,8 +45,13 @@ table:
 
 class RelativeDataTableTest(unittest.TestCase):
     def lift(self, root, retained=True, bounded=True, forward=False, object_size=None,
-             returned=False, narrow_add=False):
+             returned=False, narrow_add=False, large_bound=False):
         source = SOURCE
+        if large_bound:
+            source = source.replace('cmp $2,%eax', 'cmp $2147483647,%eax')
+            source = source.replace('    .long prefix2-table',
+                                    '    .long prefix2-table\n    .rept 4093\n'
+                                    '    .long prefix2-table\n    .endr')
         if returned:
             source = source.replace('    lea table(%rip),%rdx\n    movslq (%rdx,%rax,4),%rdi\n'
                                     '    add %rdx,%rdi\n    movzbl (%rdi),%eax',
@@ -80,7 +85,7 @@ lookup:
                         '-o', root/'original'], check=True, capture_output=True)
         subprocess.run([root/'original'], check=True, timeout=10)
         subprocess.run(['ddisasm', root/'original', '--ir', root/'lift.gtirb', '-j', '1'],
-                       check=True, capture_output=True)
+                       check=True, capture_output=True, timeout=30)
         return gtirb.IR.load_protobuf(root/'lift.gtirb')
 
     def entries(self, module):
@@ -156,6 +161,28 @@ lookup:
             _, entries = self.entries(self.lift(Path(directory), bounded=False,
                 object_size=12, returned=True, narrow_add=True).modules[0])
             self.assertTrue(all(not isinstance(e, gtirb.SymAddrAddr) for e in entries))
+
+    def test_large_bound_visits_retained_entries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ir = self.lift(root, large_bound=True)
+            module = ir.modules[0]
+            table, _ = self.entries(module)
+            block = table.referent
+            for index in range(4096):
+                expression = block.byte_interval.symbolic_expressions[block.offset+index*4]
+                target, = module.symbols_named('prefix'+str(min(index, 2)))
+                self.assertIsInstance(expression, gtirb.SymAddrAddr)
+                self.assertEqual(expression.symbol1.referent.address, target.referent.address)
+                self.assertEqual(expression.symbol2.referent.address, table.referent.address)
+                self.assertEqual((expression.scale, expression.offset), (1, 0))
+            block.byte_interval.address = 0x500000
+            ir.save_protobuf(root/'moved.gtirb')
+            subprocess.run(['gtirb-pprinter', '--ir', root/'moved.gtirb', '--asm', root/'moved.S',
+                            '--policy', 'complete', '--shared', 'no'], check=True, capture_output=True)
+            subprocess.run(['gcc', '-nostdlib', '-no-pie', '-Wl,--section-start=.rodata=0x500000',
+                            root/'moved.S', '-o', root/'moved'], check=True, capture_output=True)
+            subprocess.run([root/'moved'], check=True, timeout=10)
 
 
 if __name__ == '__main__':

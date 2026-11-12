@@ -510,7 +510,9 @@ symbol_minus_symbol_candidate(EA,4,TableStart,Dest,1,0):-
         TableSize >= 4, TableSize % 4 = 0,
         End = TableStart+TableSize-4
     ),
-    EA = range(TableStart,End+4,4),
+    // The retained relocation already supplies EA. Bound its indexed lookup
+    // instead of walking the table range again for every relocation.
+    EA >= TableStart, EA < End+4, (EA-TableStart) % 4 = 0,
     relocation(TableStart,"PC32",_,_,_,Section,_),
     relocation(EA,"PC32",_,_,_,Section,_),
     elf_static_relocation_section(Section),
