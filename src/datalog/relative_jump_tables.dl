@@ -272,6 +272,14 @@ jump_table_start(EA_jump,Size,TableStart,as(Base,address),Scale):-
     ),
     code(EA_jump).
 
+// The same relative destination may be spilled and consumed by jmp *slot.
+jump_table_start(EA_jump,Size,TableStart,as(Base,address),Scale):-
+    jump_table_element_access(EA,Size,TableStart,_),
+    value_reg(EA_add,RegJump,EA,Reg,Scale,Base,_),
+    Reg != "NONE",
+    stack_indirect_jump(EA_add,RegJump,EA_jump),
+    code(EA_jump).
+
 //  mov REG, TableReference
 //  add REG, SIZE PTR [_*Size+TableStart] OR sub REG, SIZE PTR [_*Size+TableStart]
 //  jmp REG
