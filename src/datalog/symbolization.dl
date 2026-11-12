@@ -225,11 +225,11 @@ symbolic_operand_candidate(EA,Op_index,Dest,Type):-
 
 // In linked ELF x64 inputs with retained relocations, an absolute address
 // operand has a relocation at its encoded field. A coincident integer does
-// not. Apply this only to the absolute-operand rule below; relative transfers
-// and RIP-relative operands keep their existing inference.
-.decl elf_x64_operand_without_relocation(EA:address,Index:operand_index)
+// not. ARM64 contributes its wide-move forms in arm64_symbolization.dl.
+// Relative transfers and RIP-relative operands keep their existing inference.
+.decl elf_absolute_operand_without_relocation(EA:address,Index:operand_index)
 
-elf_x64_operand_without_relocation(EA,Index):-
+elf_absolute_operand_without_relocation(EA,Index):-
     binary_format("ELF"), binary_isa("X64"),
     elf_static_relocation_section(_),
     (
@@ -262,7 +262,7 @@ symbolic_operand_candidate(EA,Op_index,Dest_addr,Type):-
         Dest_addr >= Begin, Dest_addr <= End,
         Type = "data"
     ),
-    !elf_x64_operand_without_relocation(EA,Op_index).
+    !elf_absolute_operand_without_relocation(EA,Op_index).
 
 // Deal with pie and relocatable code
 symbolic_operand_candidate(EA,Op_index,Dest,Type):-

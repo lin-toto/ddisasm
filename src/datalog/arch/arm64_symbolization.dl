@@ -585,6 +585,16 @@ movz_movk_shift_group(2, "G1").
 movz_movk_shift_group(4, "G2").
 movz_movk_shift_group(8, "G3").
 
+// Retained relocations distinguish absolute address slices from integers
+// that merely coincide with an address. Also guard the generic EXEC operand
+// rule so a raw 16-bit slice cannot be inferred as a separate pointer.
+elf_absolute_operand_without_relocation(EA,1):-
+    binary_format("ELF"), binary_type("EXEC"),
+    elf_static_relocation_section(_),
+    instruction_get_operation(EA,Operation),
+    (Operation = "MOVZ"; Operation = "MOVK"),
+    !relocation(EA,_,_,_,_,_,_).
+
 /**
 For non-PIE (EXEC) binaries, generate symbolic operand candidates
 when a complete MOVZ+MOVK chain constructs a value that matches a known
@@ -605,7 +615,8 @@ symbolic_operand_candidate(EA, 1, Dest, Type):-
     ),
     movz_movk_member(EA, EA_first, EA_last),
     movz_movk_insn(EA, _, _, ShiftMask, _),
-    movz_movk_shift_group(ShiftMask, Group).
+    movz_movk_shift_group(ShiftMask, Group),
+    !elf_absolute_operand_without_relocation(EA,1).
 
 // Track only operations that preserve the address represented by a completed
 // MOVZ/MOVK chain.  The generic def_used_for_address relation is deliberately
