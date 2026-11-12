@@ -397,6 +397,19 @@ relative_jump_table_entry_candidate(EA,TableStart,Size,Reference,Dest,Scale,Offs
 
 .decl discarded_jump_table_entry(TableStart:address,TableRef:address,EA:address)
 
+// A separate data reference can name an interior entry of a bounded table.
+// Retained PC32 relocations and the proven index limit preserve that entry's
+// relative interpretation. Section edges and other table starts still stop it.
+.decl bounded_pc32_jump_table_entry(EA:address,TableStart:address,Ref:address)
+
+bounded_pc32_jump_table_entry(EA,TableStart,TableStart):-
+    binary_format("ELF"), binary_isa("X64"), !binary_type("REL"),
+    relative_jump_table_entry_candidate(EA,TableStart,4,TableStart,_,1,0),
+    jump_table_max(TableStart,End), EA <= End,
+    relocation(EA,"PC32",_,_,_,Section,_),
+    relocation(TableStart,"PC32",_,_,_,Section,_),
+    elf_static_relocation_section(Section).
+
 // Prefer jump tables where TableRef = TableStart, if there is a conflict.
 discarded_jump_table_entry(TableStart,TableRef1,TableStart):-
     jump_table_start(_,_,TableStart,TableRef1,_),
@@ -408,7 +421,8 @@ discarded_jump_table_entry(TableStart,TableRef1,TableStart):-
 discarded_jump_table_entry(TableStart,Ref,EA):-
     relative_jump_table_entry_candidate(EA,TableStart,Size,Ref,_,_,_),
     (
-        symbolic_operand(_,_,Limit,"data");
+        symbolic_operand(_,_,Limit,"data"),
+        !bounded_pc32_jump_table_entry(EA,TableStart,Ref);
         data_segment(Limit,_);
         data_segment(_,Limit);
         jump_table_start(_,_,Limit,_,_)
