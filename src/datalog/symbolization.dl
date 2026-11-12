@@ -479,6 +479,26 @@ symbol_minus_symbol_candidate(EA,Size,Symbol1,Symbol2,as(Scale,unsigned),Offset)
     // If Symbol1 is zero, we have an absolute address.
     Symbol1 != 0.
 
+// Bounded relative tables can select data, such as string prefixes, instead
+// of code. Reuse the indexed load and value proof, requiring retained PC32
+// entries and a signed load followed by addition of the same table base.
+symbol_minus_symbol_candidate(EA,4,TableStart,Dest,1,0):-
+    binary_format("ELF"), binary_isa("X64"), binary_type("EXEC"),
+    jump_table_element_access(LoadEA,4,TableStart,_),
+    arch.extend_load(LoadEA,1,32),
+    value_reg(AddEA,_,LoadEA,Reg,1,as(TableStart,number),_),
+    Reg != "NONE", code(AddEA),
+    jump_table_max(TableStart,End),
+    EA = range(TableStart,End+4,4),
+    relocation(TableStart,"PC32",_,_,_,Section,_),
+    relocation(EA,"PC32",_,_,_,Section,_),
+    elf_static_relocation_section(Section),
+    data_segment(SourceBeg,SourceEnd),
+    SourceBeg <= TableStart, EA+4 <= SourceEnd,
+    data_word(EA,4,Diff),
+    Dest = as(as(TableStart,number)+Diff,address),
+    data_segment(DestBeg,DestEnd), DestBeg <= Dest, Dest < DestEnd.
+
 // Displacements in indirect operands with address-value register
 // need to be symbolized.
 //
@@ -2633,7 +2653,7 @@ bss_data(EA):-
 // Final symbolic expressions in terms of symbols
 
 // A retained PC32 relocation describes S+A-P, not an absolute pointer. For
-// recognized switch entries use the proven target/table-base relationship:
+// recognized relative tables use the proven target/table-base relationship:
 // A may include the entry's offset from the table base, so using S+A as the
 // target would attach a label in the middle of a different instruction after
 // rewriting. The original relocation still informs earlier analyses.
