@@ -69,6 +69,38 @@ instruction_has_relocation(EA,EA):-
     relocation(EA,Type,_,_,_,_,_),
     riscv_relocation_width(Type,_).
 
+// A relative table may spill its base, making register-based recovery miss
+// its entries. Retained ADD32/SUB32 pairs prove the difference independently.
+// Require exactly this pair and agreement with the linked bytes; resolve both
+// original symbol-table indices so duplicated local names keep their identity.
+.decl riscv_retained_data_difference(EA:address,NameA:symbol,BaseA:address,
+                                     NameB:symbol,BaseB:address,Offset:number)
+riscv_retained_data_difference(EA,NameA,BaseA,NameB,BaseB,Offset):-
+    binary_format("ELF"), !binary_type("REL"),
+    relocation(EA,"ADD32",NameA,AddendA,IndexA,Section,"RELA"),
+    relocation(EA,"SUB32",NameB,AddendB,IndexB,Section,"RELA"),
+    elf_static_relocation_section(Section), !exception_section(Section),
+    loaded_section(Beg,End,Section), data_segment(Beg,End),
+    EA >= Beg, EA+4 <= End,
+    Count = count : { relocation(EA,_,_,_,_,_,_) }, Count = 2,
+    symbol(BaseA,_,_,_,_,SectionA,".symtab",IndexA,NameA),
+    symbol(BaseB,_,_,_,_,SectionB,".symtab",IndexB,NameB),
+    SectionA > 0, SectionA < 0xff00, SectionB > 0, SectionB < 0xff00,
+    NameA != "", NameB != "",
+    !riscv_mapping_symbol(NameA), !riscv_mapping_symbol(NameB),
+    Offset = AddendA-AddendB,
+    data_word(EA,4,Word),
+    (Word band 0xffffffff) = ((as(BaseA,number)-as(BaseB,number)+Offset) band 0xffffffff).
+
+// Datalog represents Symbol2-Symbol1; GTIRB's constructor reverses that order.
+symbol_minus_symbol_from_relocation(EA,4,NameB,NameA,1,Offset),
+symbolic_expr_symbol_address(EA,1,NameB,BaseB),
+symbolic_expr_symbol_address(EA,2,NameA,BaseA):-
+    riscv_retained_data_difference(EA,NameA,BaseA,NameB,BaseB,Offset).
+
+data_object_boundary(EA):-
+    riscv_retained_data_difference(EA,_,_,_,_,_).
+
 /**
 Recover relocated control-flow targets.  The generic ELF rule assumes the
 active relocation symbol table, which is not enough for executables built with
