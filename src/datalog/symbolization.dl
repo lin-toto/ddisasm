@@ -250,8 +250,11 @@ symbolic_operand_candidate(EA,Op_index,Dest_addr,Type):-
         !direct_call(EA,_),
         !direct_jump(EA,_)
         ;
-        op_indirect(Op,_,_,_,_,Dest,_),
+        op_indirect_mapped(Op,_,RegBase,_,_,Dest,_),
         Dest_addr = as(Dest,address),
+        // A named retained relocation can suppress pc_relative_operand.
+        // The encoded RIP displacement is still relative, not an address.
+        (!binary_isa("X64"); !arch.pc_reg(RegBase)),
         !pc_relative_operand(EA,Op_index,_),
         !split_load_operand(EA,Op_index,_)
     ),
