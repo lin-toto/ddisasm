@@ -61,3 +61,36 @@ symbolic_operand_candidate(EA,Index,Dest,Type):-
     Dest = as(Imm,address),
     code(Dest),
     Type="code".
+
+// Table analysis can miss masked indices, walked pointers, or a load whose
+// displacement differs from the added base. A retained data PC32 still gives
+// the exact S+A-P expression. Keep that expression when no table was recovered;
+// do not turn S+A into an absolute pointer. Restrict this fallback to ordinary
+// read-only data and check the original encoded word against the relocation.
+.decl retained_pc32_data(EA:address,Symbol:symbol,Target:address,Addend:number)
+
+retained_pc32_data(EA,Symbol,Target,Addend):-
+    binary_format("ELF"), binary_isa("X64"), binary_type("EXEC"),
+    relocation(EA,"PC32",Symbol,Addend,SymbolIndex,".rodata","RELA"),
+    elf_static_relocation_section(".rodata"),
+    data_section(".rodata"),
+    loaded_section(Beg,End,".rodata"), Beg <= EA, EA+4 <= End,
+    symbol(Target,_,_,_,_,SectionIndex,".symtab",SymbolIndex,Symbol),
+    SectionIndex > 0, SectionIndex < 0xff00,
+    data_segment(TargetBeg,TargetEnd), TargetBeg <= Target, Target < TargetEnd,
+    data_word(EA,4,Diff),
+    (as(Target,number)+Addend-as(EA,number)-Diff) % 4294967296 = 0,
+    !symbol_minus_symbol(EA,_,_,_,_,_).
+
+relative_table_relocation(EA):- retained_pc32_data(EA,_,_,_).
+labeled_ea(EA):- retained_pc32_data(EA,_,_,_).
+labeled_ea(Target):- retained_pc32_data(_,_,Target,_).
+
+symbol_minus_symbol_from_relocation(EA,4,PlaceName,TargetName,1,Addend),
+symbolic_expr_symbol_address(EA,1,PlaceName,EA),
+symbolic_expr_symbol_address(EA,2,TargetName,Target):-
+    retained_pc32_data(EA,Symbol,Target,Addend),
+    best_symexpr_symbol(EA,PlaceName,"Beg"),
+    (Symbol != "", TargetName = Symbol;
+     Symbol = "", best_symexpr_symbol(Target,TargetName,"Beg")).
+
