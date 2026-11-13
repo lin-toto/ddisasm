@@ -2701,6 +2701,7 @@ retained_pc32_data(EA,Symbol,Target,Addend):-
     binary_format("ELF"), binary_isa("X64"), binary_type("EXEC"),
     relocation(EA,"PC32",Symbol,Addend,SymbolIndex,".rodata","RELA"),
     elf_static_relocation_section(".rodata"),
+    data_section(".rodata"),
     loaded_section(Beg,End,".rodata"), Beg <= EA, EA+4 <= End,
     symbol(Target,_,_,_,_,SectionIndex,".symtab",SymbolIndex,Symbol),
     SectionIndex > 0, SectionIndex < 0xff00,

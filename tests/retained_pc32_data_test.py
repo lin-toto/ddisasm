@@ -127,6 +127,53 @@ class RetainedPC32DataTest(unittest.TestCase):
     def test_absolute_relocations_stay_absolute(self):
         self.check(absolute=True)
 
+    def test_executable_rodata_keeps_instruction_relocations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Section names do not determine whether a PC32 field is in an
+            # instruction. This LEA still needs its normal PC adjustment.
+            source = '''
+.text
+.globl _start
+.type _start,@function
+_start:
+    call lookup
+    movzbl (%rax),%edi
+    sub $66,%edi
+    mov $60,%eax
+    syscall
+.size _start,.-_start
+.section .rodata,"ax",@progbits
+.type lookup,@function
+lookup:
+    lea text(%rip),%rax
+    ret
+.size lookup,.-lookup
+.section .strings,"a",@progbits
+text: .asciz "Beta"
+.section .note.GNU-stack,"",@progbits
+'''
+            (root/'original.S').write_text(source)
+            subprocess.run(['gcc', '-nostdlib', '-no-pie', '-Wl,--emit-relocs',
+                            root/'original.S', '-o', root/'original'],
+                           check=True, capture_output=True)
+            subprocess.run([root/'original'], check=True, timeout=10)
+            result = subprocess.run(['ddisasm', root/'original', '--ir', root/'lift.gtirb',
+                                     '-j', '1'], check=True, capture_output=True, timeout=30)
+            self.assertNotIn(b'WARNING', result.stderr)
+            module = gtirb.IR.load_protobuf(root/'lift.gtirb').modules[0]
+            lookup, = module.symbols_named('lookup')
+            block = lookup.referent
+            expression = block.byte_interval.symbolic_expressions[block.offset+3]
+            self.assertIsInstance(expression, gtirb.SymAddrConst)
+            self.assertEqual(expression.offset, 0)
+            subprocess.run(['gtirb-pprinter', '--ir', root/'lift.gtirb', '--asm',
+                            root/'relinked.S', '--policy', 'complete', '--shared', 'no'],
+                           check=True, capture_output=True)
+            subprocess.run(['gcc', '-nostdlib', '-no-pie', root/'relinked.S',
+                            '-o', root/'relinked'], check=True, capture_output=True)
+            subprocess.run([root/'relinked'], check=True, timeout=10)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
