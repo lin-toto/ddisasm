@@ -139,16 +139,27 @@ lookup:
             _, entries = self.entries(self.lift(Path(directory), retained=False).modules[0])
             self.assertTrue(all(not isinstance(e, gtirb.SymAddrAddr) for e in entries))
 
-    def test_unbounded_access_preserves_existing_inference(self):
+    def check_field_relative(self, table, entries):
+        # Without a table proof, retained PC32 still proves S+A-P. Each field
+        # must use its own place, rather than claiming the common table base.
+        for index, expression in enumerate(entries):
+            self.assertIsInstance(expression, gtirb.SymAddrAddr)
+            self.assertEqual(expression.symbol2.referent.address,
+                             table.referent.address+4*index)
+
+    def test_unbounded_access_preserves_retained_pc32(self):
         with tempfile.TemporaryDirectory() as directory:
-            _, entries = self.entries(self.lift(Path(directory), bounded=False).modules[0])
-            self.assertTrue(all(not isinstance(e, gtirb.SymAddrAddr) for e in entries))
+            table, entries = self.entries(self.lift(Path(directory), bounded=False).modules[0])
+            self.check_field_relative(table, entries)
 
     def test_symbol_bound_does_not_extend_to_following_word(self):
         with tempfile.TemporaryDirectory() as directory:
-            _, entries = self.entries(self.lift(Path(directory), bounded=False, object_size=8).modules[0])
+            table, entries = self.entries(self.lift(Path(directory), bounded=False, object_size=8).modules[0])
             self.assertTrue(all(isinstance(e, gtirb.SymAddrAddr) for e in entries[:2]))
-            self.assertNotIsInstance(entries[2], gtirb.SymAddrAddr)
+            self.assertTrue(all(e.symbol2.referent.address == table.referent.address
+                                for e in entries[:2]))
+            self.assertIsInstance(entries[2], gtirb.SymAddrAddr)
+            self.assertEqual(entries[2].symbol2.referent.address, table.referent.address+8)
 
     def test_symbol_bound_requires_retained_relocations(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -156,11 +167,11 @@ lookup:
                                                object_size=12, retained=False).modules[0])
             self.assertTrue(all(not isinstance(e, gtirb.SymAddrAddr) for e in entries))
 
-    def test_returned_data_requires_full_pointer_addition(self):
+    def test_narrow_add_does_not_prove_a_common_table_base(self):
         with tempfile.TemporaryDirectory() as directory:
-            _, entries = self.entries(self.lift(Path(directory), bounded=False,
+            table, entries = self.entries(self.lift(Path(directory), bounded=False,
                 object_size=12, returned=True, narrow_add=True).modules[0])
-            self.assertTrue(all(not isinstance(e, gtirb.SymAddrAddr) for e in entries))
+            self.check_field_relative(table, entries)
 
     def test_large_bound_visits_retained_entries(self):
         with tempfile.TemporaryDirectory() as directory:
