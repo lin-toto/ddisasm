@@ -1557,6 +1557,62 @@ void buildCfiDirectives(gtirb::Module &Module, souffle::SouffleProgram &Program)
     Module.addAuxData<gtirb::schema::CfiDirectives>(std::move(CfiDirectives));
 }
 
+// Resolve ambiguous ARM LSDA spellings only after referents are connected.
+// Unique names retain the exact CFI UUID emitted by buildCfiDirectives.
+void resolveArm64CfiLsdaSymbols(gtirb::Context &Context, gtirb::Module &Module,
+                                souffle::SouffleProgram &Program)
+{
+    auto *References = Program.getRelation("arm64_cfi_lsda_reference");
+    auto *Cfi = Module.getAuxData<gtirb::schema::CfiDirectives>();
+    if(!References || !Cfi)
+        return;
+    std::map<gtirb::Addr, gtirb::Addr> Targets;
+    for(auto &Row : *References)
+    {
+        gtirb::Addr Function, Target;
+        Row >> Function >> Target;
+        Targets.emplace(Function, Target);
+    }
+    for(auto &[Offset, Directives] : *Cfi)
+    {
+        auto *Block = gtirb::dyn_cast_or_null<gtirb::CodeBlock>(
+            gtirb::Node::getByUUID(Context, Offset.ElementId));
+        if(!Block || !Block->getAddress())
+            continue;
+        auto Target = Targets.find(*Block->getAddress() + Offset.Displacement);
+        if(Target == Targets.end())
+            continue;
+        for(auto &[Directive, Operands, Uuid] : Directives)
+        {
+            if(Directive != ".cfi_lsda")
+                continue;
+            auto *Symbol = gtirb::dyn_cast_or_null<gtirb::Symbol>(
+                gtirb::Node::getByUUID(Context, Uuid));
+            if(!Symbol)
+                continue;
+            auto Candidates = Module.findSymbols(Symbol->getName());
+            if(std::distance(Candidates.begin(), Candidates.end()) <= 1)
+                continue;
+            gtirb::Symbol *Resolved = nullptr;
+            for(auto &Candidate : Candidates)
+            {
+                auto *Data = Candidate.getReferent<gtirb::DataBlock>();
+                auto *Interval = Data ? Data->getByteInterval() : nullptr;
+                auto *Section = Interval ? Interval->getSection() : nullptr;
+                if(Section && Section->isFlagSet(gtirb::SectionFlag::Loaded)
+                   && Candidate.getAddress() == Target->second)
+                {
+                    Resolved = &Candidate;
+                    break;
+                }
+            }
+            if(!Resolved)
+                throw std::runtime_error("No AArch64 LSDA symbol at its recovered address");
+            Uuid = Resolved->getUUID();
+        }
+    }
+}
+
 void buildSehTable(gtirb::Module &Module, souffle::SouffleProgram &Program)
 {
     if(Module.getFileFormat() != gtirb::FileFormat::PE)
@@ -2013,6 +2069,7 @@ void disassembleModule(gtirb::Context &Context, gtirb::Module &Module,
     buildFunctions(Module, Program);
     // This should be done after creating all the symbols.
     connectSymbolsToBlocks(Context, Module, Program);
+    resolveArm64CfiLsdaSymbols(Context, Module, Program);
     // These functions should not create additional symbols.
     buildCFG(Context, Module, Program);
     completeArm64PageReferences(Module);

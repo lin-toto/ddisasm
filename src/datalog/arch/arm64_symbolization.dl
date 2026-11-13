@@ -862,3 +862,12 @@ symbolic_operand_attribute(EA_ldr,1,"TPREL"):-
     instruction_get_operation(EA,"ADRP"),
     arm64_got_slot(Dest),
     relocation(Dest,"TLS_TPREL64",_,_,_,_,_).
+// Mapping-label spellings repeat across input objects, including debug sections.
+// Preserve the LSDA address so the C++ builder can select its exact symbol.
+.decl arm64_cfi_lsda_reference(Function:address,LSDA:address)
+.output arm64_cfi_lsda_reference
+arm64_cfi_lsda_reference(Function,LSDA):-
+    fde_entry(Fde,_,_,_,_,LSDA),
+    fde_block_addresses(Fde,Function,_),
+    LSDA != 0.
+
