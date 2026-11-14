@@ -67,7 +67,56 @@ RISC-V code relocations are recorded at the start of the instruction.
 */
 instruction_has_relocation(EA,EA):-
     relocation(EA,Type,_,_,_,_,_),
-    riscv_relocation_width(Type,_).
+    riscv_relocation_width(Type,_),
+    !riscv_resolved_pcrel_relocation(EA,Type).
+
+// A verified adjacent AUIPC/ADDI pair is already resolved in a linked
+// executable. Neither relocation symbol is the register value: HI names the
+// completed address, while LO names the AUIPC instruction. Keep their printing
+// expressions, but use decoded bytes for value analysis. Other retained fields
+// retain the legacy policy, including outside-section and ambiguous pairs.
+.decl riscv_resolved_pcrel_pair(Hi:address,Lo:address)
+.decl riscv_resolved_pcrel_pair_conflict(Hi:address,Lo:address)
+.decl riscv_resolved_pcrel_pair_candidate(Hi:address,Lo:address)
+.output riscv_resolved_pcrel_pair
+riscv_resolved_pcrel_pair_candidate(Hi,Lo):-
+    binary_format("ELF"), binary_isa("RISCV64"), binary_type("EXEC"),
+    !elf_has_runtime_text_relocations(),
+    riscv_auipc(Hi,Reg,Upper), next(Hi,Lo),
+    instruction_get_operation(Lo,"ADDI"),
+    arch.reg_arithmetic_operation(Lo,_,Reg,1,Low),
+    relocation(Hi,"PCREL_HI20",Name,Addend,Index,Text,"RELA"),
+    elf_static_relocation_section(Text),
+    symbol(Base,_,_,_,_,SectionIndex,".symtab",Index,Name),
+    Target = as(as(Upper,number)+Low,address),
+    Target = as(as(Base,number)+Addend,address),
+    section(Section,Size,Beg,_,SectionIndex), Size > 0,
+    !special_data_section(Section),
+    Target >= Beg, Target < Beg+Size,
+    relocation(Lo,"PCREL_LO12_I",Anchor,0,AnchorIndex,Text,"RELA"),
+    symbol(Hi,_,_,_,_,_,".symtab",AnchorIndex,Anchor).
+
+riscv_resolved_pcrel_pair_conflict(Hi,Lo):-
+    riscv_resolved_pcrel_pair_candidate(Hi,Lo),
+    (entry_point(Lo); function_symbol(Lo,_); riscv_decoded_transfer(_,Lo)).
+riscv_resolved_pcrel_pair_conflict(Hi,Lo):-
+    riscv_resolved_pcrel_pair_candidate(Hi,Lo),
+    (EA = Hi; EA = Lo),
+    relocation(EA,Type,Name,Addend,Index,_,_),
+    !riscv_retained_noop_relocation(Type),
+    relocation(EA,Type2,Name2,Addend2,Index2,_,_),
+    !riscv_retained_noop_relocation(Type2),
+    (Type != Type2; Name != Name2; Addend != Addend2; Index != Index2).
+
+riscv_resolved_pcrel_pair(Hi,Lo):-
+    riscv_resolved_pcrel_pair_candidate(Hi,Lo),
+    !riscv_resolved_pcrel_pair_conflict(Hi,Lo).
+
+.decl riscv_resolved_pcrel_relocation(EA:address,Type:symbol)
+riscv_resolved_pcrel_relocation(Hi,"PCREL_HI20"):-
+    riscv_resolved_pcrel_pair(Hi,_).
+riscv_resolved_pcrel_relocation(Lo,"PCREL_LO12_I"):-
+    riscv_resolved_pcrel_pair(_,Lo).
 
 // A relative table may spill its base, making register-based recovery miss
 // its entries. Retained ADD32/SUB32 pairs prove the difference independently.
@@ -281,16 +330,31 @@ riscv_auipc_ambiguous_use(EAHi,Reg,EALo):-
     reg_def_use.def_used(Other,Reg,EALo,_),
     Other != EAHi.
 
+// The unwinder defines A1 with an exception selector at an LSDA landing
+// pad. A leading ADDIW/C.ADDIW rd,rd,0 narrows that selector; it is not a
+// PC-relative low half of an AUIPC returned by the throwing callee. Keep
+// retained low relocations and all ordinary/narrowing raw-HI checks intact.
+.decl riscv_unwind_selector_use(EA:address,Reg:register)
+riscv_unwind_selector_use(EA,"A1"):-
+    binary_isa("RISCV64"),
+    lsda_callsite_addresses(_,_,EA),
+    instruction_get_operation(EA,Operation),
+    (Operation = "ADDIW"; Operation = "C.ADDIW"),
+    arch.reg_arithmetic_operation(EA,"A1","A1",1,0),
+    !relocation(EA,"PCREL_LO12_I",_,_,_,_,_).
+
 riscv_auipc_split_use(EAHi,Reg,EALo):-
     riscv_auipc(EAHi,Reg,_),
-    next(EAHi,EALo).
+    next(EAHi,EALo),
+    !riscv_unwind_selector_use(EALo,Reg).
 
 // Discover scheduled and cross-block consumers through reaching definitions,
 // as in AArch64 split-load symbolization. Ambiguity filtering belongs to final
 // emission, not this relation used by recursive value/jump-table analysis.
 riscv_auipc_split_use(EAHi,Reg,EALo):-
     riscv_auipc(EAHi,Reg,_),
-    reg_def_use.def_used(EAHi,Reg,EALo,_).
+    reg_def_use.def_used(EAHi,Reg,EALo,_),
+    !riscv_unwind_selector_use(EALo,Reg).
 
 riscv_ambiguous_split_hi(EAHi):-
     riscv_split_load(EAHi,EALo,_,_),
@@ -852,6 +916,35 @@ block_must_not_merge(EAHi):-
     riscv_pcrel_control_transfer(EAHi,_,_,_).
 
 .decl riscv_split_load_section_end(EAHi:address,EALo:address,Dest:address)
+
+// Retained section ownership wins over the address range containing a biased
+// GCC anchor. A .rodata end/anchor can numerically overlap unwind sections,
+// which printers regenerate rather than preserve at their original address.
+// Use only decoded instructions and ELF input facts here, not symbolization
+// or reaching-definition results (which would create a negation cycle).
+.decl riscv_rodata_end_anchor(Hi:address,Target:address,End:address)
+.output riscv_rodata_end_anchor
+riscv_rodata_end_anchor(Hi,Target,End):-
+    binary_format("ELF"), binary_type("EXEC"),
+    riscv_auipc(Hi,Reg,Upper), next(Hi,Lo),
+    instruction_get_operation(Lo,"ADDI"),
+    arch.reg_arithmetic_operation(Lo,_,Reg,1,Low),
+    relocation(Hi,"PCREL_HI20",Name,Addend,Index,Text,"RELA"),
+    elf_static_relocation_section(Text),
+    symbol(Base,_,_,_,_,SectionIndex,".symtab",Index,Name),
+    section(".rodata",Size,Beg,_,SectionIndex), Size > 0,
+    End = Beg+Size,
+    Target = as(as(Upper,number)+Low,address),
+    Target = as(as(Base,number)+Addend,address), Target >= End,
+    loaded_section(EhBeg,EhEnd,Eh), exception_section(Eh),
+    Target >= EhBeg, Target < EhEnd,
+    relocation(Lo,"PCREL_LO12_I",Anchor,0,AnchorIndex,Text,"RELA"),
+    symbol(Hi,_,_,_,_,_,".symtab",AnchorIndex,Anchor).
+
+moved_label(Hi,1,Target,End):-
+    riscv_rodata_end_anchor(Hi,Target,End), Target != End.
+boundary_sym_expr(Hi,End,"retained rodata end/biased anchor"):-
+    riscv_rodata_end_anchor(Hi,_,End).
 
 .decl riscv_address_materialization_pair(EAHi:address,EALo:address,Dest:address)
 
@@ -1842,6 +1935,7 @@ symbolic_expr_from_relocation(EA,Size,Symbol,Addend,Dest):-
     binary_format("ELF"),
     relocation(EA,Type,Symbol,Addend,SymbolIndex,_,"RELA"),
     riscv_relocation_width(Type,Size),
+    !riscv_rodata_end_anchor(EA,_,_),
     Symbol != "",
     !ambiguous_symbol(Symbol),
     symbol(SymAddr,_,_,_,_,_,_,SymbolIndex,Symbol),
@@ -1854,6 +1948,7 @@ symbolic_expr_from_relocation(EA,Size,"",0,Dest):-
     binary_format("ELF"),
     relocation(EA,Type,Symbol,Addend,SymbolIndex,_,"RELA"),
     riscv_relocation_width(Type,Size),
+    !riscv_rodata_end_anchor(EA,_,_),
     Symbol != "",
     ambiguous_symbol(Symbol),
     symbol(SymAddr,_,_,_,_,_,_,SymbolIndex,Symbol),
