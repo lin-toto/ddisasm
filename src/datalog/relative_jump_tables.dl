@@ -250,7 +250,19 @@ jump_table_max(TableStart2,TableStart2+IndexValue*Size2):-
     EA1 != EA2,
     jump_table_element_access(EA2,Size2,TableStart2,Reg),
     TableStart1 != TableStart2,
+#ifdef ARCH_ARM64
+    // Enumerating an inferred bound can visit billions of unmapped addresses.
+    // Intersect with loaded sections before generating addresses, retaining the
+    // original table stride. data_uword still checks each complete read.
+    loaded_section(SectionBeg,SectionEnd,_),
+    SectionEnd >= Size1,
+    First = max(TableStart1,SectionBeg),
+    Stride = max(Size1,as(1,unsigned)),
+    AlignedFirst = First + (Stride-((First-TableStart1)%Stride))%Stride,
+    TableAddress = range(AlignedFirst,min(TableEnd1+Size1,SectionEnd-Size1+1),Size1),
+#else
     TableAddress = range(TableStart1,TableEnd1+Size1,Size1),
+#endif
     data_uword(TableAddress,Size1,IndexValue).
 
 /**
