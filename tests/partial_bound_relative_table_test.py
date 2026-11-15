@@ -14,7 +14,7 @@ class PartialBoundTableTest(unittest.TestCase):
             r=Path(temp)
             subprocess.run(['gcc','-nostdlib','-no-pie','-Wl,--emit-relocs',str(source),'-o',str(r/'input')],check=True,capture_output=True)
             subprocess.run([str(r/'input')],check=True)
-            subprocess.run(['ddisasm',str(r/'input'),'--ir',str(r/'lift.gtirb'),'-j','1'],check=True,capture_output=True)
+            subprocess.run(['ddisasm',str(r/'input'),'--ir',str(r/'lift.gtirb'),'-j','1'],check=True)
             ir=gtirb.IR.load_protobuf(r/'lift.gtirb');m=ir.modules[0];ro=next(s for s in m.sections if s.name=='.rodata');bi=next(iter(ro.byte_intervals))
             self.assertEqual([type(bi.symbolic_expressions[i]).__name__ for i in range(0,32,4)],['SymAddrAddr']*8)
             context=RewritingContext(m,Function.build_functions(m))
