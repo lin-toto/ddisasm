@@ -946,6 +946,32 @@ moved_label(Hi,1,Target,End):-
 boundary_sym_expr(Hi,End,"retained rodata end/biased anchor"):-
     riscv_rodata_end_anchor(Hi,_,End).
 
+// A retained data symbol plus a bias still belongs to that symbol's section.
+// GCC uses Mask-64 as a loop base: its numeric address can be in .data even
+// though Mask is in .bss. Replacing it with a label at that address silently
+// changes the loop's accesses when the two sections move independently.
+.decl riscv_retained_biased_data_anchor(Hi:address,Target:address,Base:address)
+.output riscv_retained_biased_data_anchor
+riscv_retained_biased_data_anchor(Hi,Target,Base):-
+    binary_format("ELF"), binary_type("EXEC"),
+    riscv_auipc(Hi,Reg,Upper), next(Hi,Lo),
+    instruction_get_operation(Lo,"ADDI"),
+    arch.reg_arithmetic_operation(Lo,_,Reg,1,Low),
+    relocation(Hi,"PCREL_HI20",Name,Addend,Index,Text,"RELA"),
+    elf_static_relocation_section(Text),
+    symbol(Base,_,_,_,_,SectionIndex,".symtab",Index,Name),
+    section(Section,Size,Beg,_,SectionIndex),
+    data_section(Section), section_property(Section,"Loaded"),
+    Base >= Beg, Base < Beg+Size,
+    Target = as(as(Upper,number)+Low,address),
+    Target = as(as(Base,number)+Addend,address),
+    (Target < Beg; Target >= Beg+Size),
+    relocation(Lo,"PCREL_LO12_I",Anchor,0,AnchorIndex,Text,"RELA"),
+    symbol(Hi,_,_,_,_,_,".symtab",AnchorIndex,Anchor).
+
+moved_label(Hi,1,Target,Base):-
+    riscv_retained_biased_data_anchor(Hi,Target,Base).
+
 .decl riscv_address_materialization_pair(EAHi:address,EALo:address,Dest:address)
 
 riscv_address_materialization_pair(EAHi,EALo,Dest):-
@@ -1936,6 +1962,7 @@ symbolic_expr_from_relocation(EA,Size,Symbol,Addend,Dest):-
     relocation(EA,Type,Symbol,Addend,SymbolIndex,_,"RELA"),
     riscv_relocation_width(Type,Size),
     !riscv_rodata_end_anchor(EA,_,_),
+    !riscv_retained_biased_data_anchor(EA,_,_),
     Symbol != "",
     !ambiguous_symbol(Symbol),
     symbol(SymAddr,_,_,_,_,_,_,SymbolIndex,Symbol),
@@ -1949,6 +1976,7 @@ symbolic_expr_from_relocation(EA,Size,"",0,Dest):-
     relocation(EA,Type,Symbol,Addend,SymbolIndex,_,"RELA"),
     riscv_relocation_width(Type,Size),
     !riscv_rodata_end_anchor(EA,_,_),
+    !riscv_retained_biased_data_anchor(EA,_,_),
     Symbol != "",
     ambiguous_symbol(Symbol),
     symbol(SymAddr,_,_,_,_,_,_,SymbolIndex,Symbol),
