@@ -115,3 +115,7 @@ relative_jump_table_entry(EA,TableStart,4,TableStart,Dest,1,0):-
     data_word(EA,4,Diff),
     (as(SymbolAddress,number)+Addend-as(EA,number)-Diff) % 4294967296 = 0,
     Dest = as(as(TableStart,number)+Diff,address), code(Dest).
+// Resolve the adjacent retained field before considering data-limit intervals.
+// Otherwise each preceding interval repeats the relocation lookups before its
+// upper endpoint is checked.  This only orders joins; all predicates stay intact.
+.plan 0: (3,7,8,9,10,11,4,5,6,1,2)
