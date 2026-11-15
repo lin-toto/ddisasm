@@ -94,3 +94,24 @@ symbolic_expr_symbol_address(EA,2,TargetName,Target):-
     (Symbol != "", TargetName = Symbol;
      Symbol = "", best_symexpr_symbol(Target,TargetName,"Beg")).
 
+
+// A range bound from one predecessor need not bound every path to a switch.
+// Continue a recognized table past such a bound only across retained PC32
+// fields whose encoded values target code relative to the same proven base.
+// Keep the ordinary unbounded-table data limits, symbols and section edges.
+relative_jump_table_entry(EA,TableStart,4,TableStart,Dest,1,0):-
+    binary_format("ELF"), binary_type("EXEC"),
+    relative_jump_table_entry(Previous,TableStart,4,TableStart,_,1,0),
+    EA = Previous+4,
+    jump_table_max(TableStart,End), EA > End,
+    !symbol(EA,_,_,_,_,_,_,_,_),
+    data_segment(Beg,Limit), Beg <= TableStart, EA+4 <= Limit,
+    next_data_limit(PrevLimit,NextLimit), PrevLimit < EA, EA+4 <= NextLimit,
+    relocation(TableStart,"PC32",_,_,_,Section,"RELA"),
+    relocation(EA,"PC32",Name,Addend,Index,Section,"RELA"),
+    elf_static_relocation_section(Section),
+    symbol(SymbolAddress,_,_,_,_,SectionIndex,".symtab",Index,Name),
+    SectionIndex > 0, SectionIndex < 0xff00,
+    data_word(EA,4,Diff),
+    (as(SymbolAddress,number)+Addend-as(EA,number)-Diff) % 4294967296 = 0,
+    Dest = as(as(TableStart,number)+Diff,address), code(Dest).
