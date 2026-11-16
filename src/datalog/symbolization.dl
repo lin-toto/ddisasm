@@ -486,6 +486,13 @@ symbol_minus_symbol_candidate(EA,Size,Symbol1,Symbol2,as(Scale,unsigned),Offset)
 // of code. Reuse the indexed load and value proof, requiring retained PC32
 // entries and a signed load followed by addition of the same table base.
 symbol_minus_symbol_candidate(EA,4,TableStart,Dest,1,0):-
+#ifdef ARCH_AMD64
+    // The data-table fallback may have a conservative maximum spanning an
+    // adjacent switch. Its shifted destination can fall in padding classified
+    // as data. A proved code-table entry owns the field; do not emit a second,
+    // byte-equivalent expression with a different base that breaks relayout.
+    !relative_jump_table_entry(EA,_,_,_,_,_,_),
+#endif
     binary_format("ELF"), binary_isa("X64"), binary_type("EXEC"),
     jump_table_element_access(LoadEA,4,TableStart,_),
     arch.extend_load(LoadEA,1,32),
