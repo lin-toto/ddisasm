@@ -243,6 +243,40 @@ jump_table_max(TableStart,TableStart+as(Value,unsigned)*Size):-
 // aggregates (currently in development, see https://github.com/souffle-lang/souffle/pull/2263)
 // and range queries in aggregates (bug: https://github.com/souffle-lang/souffle/issues/2160).
 // Alternatively, we could use subsumption to delete the smaller jump_table_max.
+#ifdef ARCH_AMD64
+// Materialize bounded ranges before reading their contents. Distinct inferred
+// maxima often clip to the same loaded interval; enumerating inside the full
+// consumer join rescans that interval for every maximum and every consumer.
+.decl x64_nested_table_range(TableStart:address,Size:unsigned,First:address,Limit:address)
+x64_nested_table_range(TableStart1,Size1,AlignedFirst,Limit):-
+    jump_table_element_access(EA1,Size1,TableStart1,_),
+    reg_def_use.def_used(EA1,Reg,EA2,_),
+    EA1 != EA2,
+    jump_table_element_access(EA2,_,TableStart2,Reg),
+    TableStart1 != TableStart2,
+    jump_table_max(TableStart1,TableEnd1),
+    loaded_section(SectionBeg,SectionEnd,_),
+    SectionEnd >= Size1,
+    First = max(TableStart1,SectionBeg),
+    Stride = max(Size1,as(1,unsigned)),
+    AlignedFirst = First + (Stride-((First-TableStart1)%Stride))%Stride,
+    Limit = min(TableEnd1+Size1,SectionEnd-Size1+1),
+    AlignedFirst < Limit.
+
+.decl x64_nested_table_index(TableStart:address,Size:unsigned,IndexValue:unsigned)
+x64_nested_table_index(TableStart,Size,IndexValue):-
+    x64_nested_table_range(TableStart,Size,First,Limit),
+    TableAddress = range(First,Limit,Size),
+    data_uword(TableAddress,Size,IndexValue).
+
+jump_table_max(TableStart2,TableStart2+IndexValue*Size2):-
+    jump_table_element_access(EA1,Size1,TableStart1,_),
+    reg_def_use.def_used(EA1,Reg,EA2,_),
+    EA1 != EA2,
+    jump_table_element_access(EA2,Size2,TableStart2,Reg),
+    TableStart1 != TableStart2,
+    x64_nested_table_index(TableStart1,Size1,IndexValue).
+#else
 jump_table_max(TableStart2,TableStart2+IndexValue*Size2):-
     jump_table_element_access(EA1,Size1,TableStart1,_),
     jump_table_max(TableStart1,TableEnd1),
@@ -252,6 +286,7 @@ jump_table_max(TableStart2,TableStart2+IndexValue*Size2):-
     TableStart1 != TableStart2,
     TableAddress = range(TableStart1,TableEnd1+Size1,Size1),
     data_uword(TableAddress,Size1,IndexValue).
+#endif
 
 /**
 A jump table begins at TableStart.
