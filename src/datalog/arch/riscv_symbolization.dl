@@ -884,8 +884,13 @@ custom_symbolic_expr_operand(EALo,IndexLo):-
 labeled_ea(EAHi):-
     riscv_split_load(EAHi,_,_,_).
 
+// A retained interior end-pointer uses its original base plus addend.
+// Do not also invent an unused integral symbol at the numeric destination.
+// This veto depends only on decoded instructions and ELF facts, so it does
+// not introduce the symbolization cycle of a general moved_label veto.
 labeled_ea(Dest):-
-    riscv_split_load(_,_,_,Dest).
+    riscv_split_load(Hi,_,_,Dest),
+    !riscv_retained_interior_data_anchor(Hi,Dest,_).
 
 labeled_ea(Dest):-
     riscv_symbolic_absolute_split_load(_,_,_,Dest).
@@ -945,6 +950,43 @@ moved_label(Hi,1,Target,End):-
     riscv_rodata_end_anchor(Hi,Target,End), Target != End.
 boundary_sym_expr(Hi,End,"retained rodata end/biased anchor"):-
     riscv_rodata_end_anchor(Hi,_,End).
+
+// A loop end-pointer may be past its source object but numerically inside
+// a different data object. Retain the compiler's base + addend instead of
+// inventing an integral label in the latter object. Match both relocation
+// halves and decoded arithmetic; all ownership evidence is from ELF input.
+.decl riscv_retained_interior_data_anchor(Hi:address,Target:address,Base:address)
+.output riscv_retained_interior_data_anchor
+riscv_retained_interior_data_anchor(Hi,Target,Base):-
+    binary_format("ELF"), binary_type("EXEC"),
+    riscv_auipc(Hi,Reg,Upper), next(Hi,Lo),
+    instruction_get_operation(Lo,"ADDI"),
+    arch.reg_arithmetic_operation(Lo,_,Reg,1,Low),
+    relocation(Hi,"PCREL_HI20",Name,Addend,Index,Text,"RELA"),
+    elf_static_relocation_section(Text),
+    symbol(Base,_,_,_,_,SectionIndex,".symtab",Index,Name),
+    section(Section,SectionSize,Beg,_,SectionIndex),
+    data_section(Section), section_property(Section,"Loaded"),
+    // Only the referenced anchor is guaranteed to survive ELF loading; an
+    // unused OBJECT at the same base may have been omitted. The exact retained
+    // relocation still proves Base+Addend, independently of its source type.
+    Base >= Beg, Base < Beg+SectionSize,
+    Target = as(as(Upper,number)+Low,address),
+    Target = as(as(Base,number)+Addend,address),
+    Target > Base,
+    symbol(Other,OtherSize,"OBJECT",_,_,SectionIndex,".symtab",_,_),
+    OtherSize > 0, Target > Other, Target < Other+OtherSize,
+    Other > Base,
+    relocation(Lo,"PCREL_LO12_I",Anchor,0,AnchorIndex,Text,"RELA"),
+    symbol(Hi,_,_,_,_,_,".symtab",AnchorIndex,Anchor).
+
+// Retained relocation ownership outranks generic numeric containment. Keep
+// both operands on the same base even when the target overlaps another object.
+moved_label_candidate(Hi,1,Target,Base,0):-
+    riscv_retained_interior_data_anchor(Hi,Target,Base).
+
+moved_label_candidate(Lo,2,Target,Base,0):-
+    riscv_retained_interior_data_anchor(Hi,Target,Base), next(Hi,Lo).
 
 .decl riscv_address_materialization_pair(EAHi:address,EALo:address,Dest:address)
 
@@ -1931,11 +1973,15 @@ than an adjacent data object.  Preserve them as symbolic expressions at the
 instruction start so the assembly printer can emit symbolic operands instead of
 stale immediates or bytes.
 */
+// A proved interior end-pointer is emitted by the split-pair rules using
+// moved_label ownership. The legacy relocation path would bypass that choice;
+// duplicate local anchor names in particular become a numeric target label.
 symbolic_expr_from_relocation(EA,Size,Symbol,Addend,Dest):-
     binary_format("ELF"),
     relocation(EA,Type,Symbol,Addend,SymbolIndex,_,"RELA"),
     riscv_relocation_width(Type,Size),
     !riscv_rodata_end_anchor(EA,_,_),
+    !riscv_retained_interior_data_anchor(EA,_,_),
     Symbol != "",
     !ambiguous_symbol(Symbol),
     symbol(SymAddr,_,_,_,_,_,_,SymbolIndex,Symbol),
@@ -1949,6 +1995,7 @@ symbolic_expr_from_relocation(EA,Size,"",0,Dest):-
     relocation(EA,Type,Symbol,Addend,SymbolIndex,_,"RELA"),
     riscv_relocation_width(Type,Size),
     !riscv_rodata_end_anchor(EA,_,_),
+    !riscv_retained_interior_data_anchor(EA,_,_),
     Symbol != "",
     ambiguous_symbol(Symbol),
     symbol(SymAddr,_,_,_,_,_,_,SymbolIndex,Symbol),
