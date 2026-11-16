@@ -54,4 +54,22 @@ data_segment(2012,2016). data_segment(2076,2080).
    r=subprocess.run(['souffle','-MARCH_AMD64',str(p/'test.dl'),'-D',str(p)],capture_output=True,timeout=10)
    self.assertEqual(r.returncode,0,r.stderr.decode())
    self.assertEqual(set((p/'symbol_minus_symbol_candidate.csv').read_text().splitlines()),{'256\t4\t256\t2304\t1\t0','300\t4\t292\t2048\t1\t0','308\t4\t292\t2112\t1\t0'})
+ def test_adjacent_data_selector_owns_its_fields(self):
+  source=(Path(__file__).resolve().parents[1]/'src/datalog/symbolization.dl').read_text();start=source.index('symbol_minus_symbol_candidate(EA,Size,Symbol1,Symbol2,as(Scale,unsigned),Offset):-');end=source.index('// Displacements in indirect operands',start);rules=source[start:end]
+  for a,b in [('reg_def_use.def_used','reg_def_use_def_used'),('arch.extend_load','arch_extend_load'),('arch.reg_reg_arithmetic_operation','arch_reg_reg_arithmetic_operation'),('arch.register_size_bytes','arch_register_size_bytes')]:rules=rules.replace(a,b)
+  facts="""
+// Both interpretations land in data, so the code-entry exclusion cannot help.
+jump_table_element_access(32,4,292,"S"). arch_extend_load(32,1,32).
+value_reg(36,"D",32,"S",1,292,0). code(36).
+jump_table_max(292,296).
+relocation(292,"PC32","",0,0,".rodata","RELA").
+relocation(296,"PC32","",0,0,".rodata","RELA").
+data_word(292,4,1756). data_word(296,4,1771).
+data_segment(2012,2040). data_segment(2048,2080).
+"""
+  with tempfile.TemporaryDirectory() as td:
+   p=Path(td);(p/'test.dl').write_text(DECLS+facts+rules)
+   r=subprocess.run(['souffle','-MARCH_AMD64',str(p/'test.dl'),'-D',str(p)],capture_output=True,timeout=10)
+   self.assertEqual(r.returncode,0,r.stderr.decode())
+   self.assertEqual(set((p/'symbol_minus_symbol_candidate.csv').read_text().splitlines()),{'256\t4\t256\t2304\t1\t0','292\t4\t292\t2048\t1\t0','296\t4\t292\t2063\t1\t0'})
 if __name__=='__main__':unittest.main()
