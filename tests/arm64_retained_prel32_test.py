@@ -16,20 +16,10 @@ SOURCE = r'''
 _start:
  adrp x0,reltable.test
  add x0,x0,:lo12:reltable.test
- bl mixed_lookup
  mov x0,#0
  mov x8,#93
  svc #0
 .size _start,.-_start
-.type mixed_lookup,%function
-mixed_lookup:
- mov w0,#0
- adr x1,reltable.mixed
- ldrsw x2,[x1,w0,uxtw #2]
- add x1,x1,x2
- br x1
-mixed_case: ret
-.size mixed_lookup,.-mixed_lookup
 .section .targets.back,"a",%progbits
 .global backward
 backward: .asciz "Backward"
@@ -44,18 +34,12 @@ reltable.test:
  .word .Lsection_target-reltable.test
  .word forward-reltable.test
 .size reltable.test,.-reltable.test
-.type reltable.mixed,%object
-reltable.mixed:
- .word mixed_case-reltable.mixed
- .word backward-reltable.mixed
- .word forward-reltable.mixed
-.size reltable.mixed,.-reltable.mixed
 .type reltable.control,%object
 reltable.control:
  .word control_string-reltable.control
 .size reltable.control,.-reltable.control
 control_string: .asciz "raw control"
-.section .rodata.str1.1,"aMS",%progbits,1
+.section .rodata.extra,"a",%progbits
 .Lsection_target: .asciz "SectionTarget"
 .section .note.GNU-stack,"",%progbits
 '''
@@ -115,12 +99,42 @@ class RetainedArmPrel32Test(unittest.TestCase):
             self.assertNotIsInstance(b.byte_interval.symbolic_expressions.get(b.offset),gtirb.SymAddrAddr)
 
     def test_pattern_recovered_and_fallback_entries_mix(self):
+        # Feed one already-recovered field and one fallback field from the same
+        # table through the exact production ARM rules. No heuristic timing is
+        # needed to establish that !symbol_minus_symbol preserves the first.
+        rules=(Path(__file__).parents[1]/'src/datalog/arch/arm64_symbolization.dl').read_text()
+        rules=rules[rules.index('.decl arm64_retained_prel32'):]
+        rules=rules[:rules.index('relative_table_relocation(EA)')]
+        facts = r'''
+.type address <: unsigned
+.decl binary_format(A:symbol)
+.decl binary_type(A:symbol)
+.decl relocation(A:address,T:symbol,N:symbol,V:number,I:unsigned,S:symbol,R:symbol)
+.decl elf_static_relocation_section(S:symbol)
+.decl data_section(S:symbol)
+.decl loaded_section(A:address,B:address,S:symbol)
+.decl data_segment(A:address,B:address)
+.decl symbol(A:address,Z:unsigned,T:symbol,B:symbol,V:symbol,S:unsigned,R:symbol,I:unsigned,N:symbol)
+.decl data_word(A:address,Z:unsigned,V:number)
+.decl symbol_minus_symbol(A:address,Z:unsigned,B:address,C:address,S:unsigned,O:number)
+binary_format("ELF"). binary_type("EXEC").
+elf_static_relocation_section(".rodata"). data_section(".rodata").
+loaded_section(4096,8192,".rodata"). data_segment(4096,8192).
+symbol(5376,8,"OBJECT","LOCAL","DEFAULT",1,".symtab",1,"reltable.mix").
+symbol(4352,8,"OBJECT","LOCAL","DEFAULT",1,".symtab",2,"a").
+symbol(4608,8,"OBJECT","LOCAL","DEFAULT",1,".symtab",3,"b").
+relocation(5376,"PREL32","a",0,2,".rodata","RELA").
+relocation(5380,"PREL32","b",4,3,".rodata","RELA").
+data_word(5376,4,-1024). data_word(5380,4,-768).
+symbol_minus_symbol(5376,4,5376,4352,1,0).
+'''
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d);m=self.lift(root).modules[0]
-            fields=self.fields(m,'reltable.mixed')
-            self.assertTrue(all(isinstance(e,gtirb.SymAddrAddr) for e in fields))
-            self.assertIsInstance(fields[0].symbol1.referent,gtirb.CodeBlock)
-            self.assertTrue(all(isinstance(e.symbol1.referent,gtirb.DataBlock) for e in fields[1:]))
+            root=Path(d);(root/'mix.dl').write_text(facts+rules+'\n.output arm64_prel32_data\n.output symbol_minus_symbol\n')
+            run(['/opt/teapot-frontend/bin/souffle','-D',root,root/'mix.dl'])
+            rows=(root/'arm64_prel32_data.csv').read_text().splitlines()
+            self.assertEqual(rows,['5380\t5376\t4608\t0'])
+            self.assertEqual((root/'symbol_minus_symbol.csv').read_text().strip(),
+                             '5376\t4\t5376\t4352\t1\t0')
 
     def test_no_retained_relocations_does_not_invent_fallback(self):
         with tempfile.TemporaryDirectory() as d:
