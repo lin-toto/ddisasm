@@ -60,8 +60,8 @@ def read_table(path, name):
         return [read(base+v,8) for v in struct.unpack('<iii',read(base,12))]
 
 class RetainedArmPrel32Test(unittest.TestCase):
-    def lift(self, root, retained=True):
-        (root/'input.S').write_text(SOURCE)
+    def lift(self, root, retained=True, source=SOURCE):
+        (root/'input.S').write_text(source)
         run(['aarch64-linux-gnu-gcc','-nostdlib','-no-pie',*(['-Wl,--emit-relocs'] if retained else []),
              '-Wl,--section-start=.rodata=0x500000','-Wl,--section-start=.targets.back=0x480000',
              '-Wl,--section-start=.targets.front=0x600000',root/'input.S','-o',root/'input'])
@@ -93,6 +93,44 @@ class RetainedArmPrel32Test(unittest.TestCase):
                  '-Wl,--section-start=.targets.front=0x610000',root/'out.S','-o',root/'moved'])
             self.assertEqual(read_table(root/'input','reltable.test'),read_table(root/'moved','reltable.test'))
 
+    def test_anonymous_section_first_entry_and_relayout(self):
+        source = SOURCE.replace('reltable.test', 'anonymous_table')
+        source = source.replace('.type anonymous_table,%object', '.global anonymous_table')
+        source = source.replace('.size anonymous_table,.-anonymous_table', '')
+        source = source.replace(' .word backward-anonymous_table\n .word .Lsection_target-anonymous_table',
+                                ' .word .Lsection_target-anonymous_table\n .word backward-anonymous_table')
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);ir=self.lift(root,source=source);m=ir.modules[0]
+            with (root/'input').open('rb') as f:
+                elf=ELFFile(f)
+                symbol=next(s for s in elf.get_section_by_name('.symtab').iter_symbols()
+                            if s.name=='anonymous_table')
+                self.assertNotEqual(symbol['st_info']['type'],'STT_OBJECT')
+            fields=self.fields(m,'anonymous_table')
+            self.assertTrue(all(isinstance(e,gtirb.SymAddrAddr) for e in fields))
+            base=next(m.symbols_named('anonymous_table')).referent.address
+            for e in fields:
+                self.assertEqual(e.scale,1);self.assertEqual(e.offset,0)
+                self.assertEqual(e.symbol2.referent.address,base)
+            run(['/opt/teapot-frontend/bin/gtirb-pprinter','--ir',root/'lift.gtirb',
+                 '--asm',root/'out.S','--policy','complete','--shared','no'])
+            text=(root/'out.S').read_text();label=fields[0].symbol1.name
+            text,n=re.subn(r'^'+re.escape(label)+r':','.zero 256\n'+label+':',text,count=1,flags=re.M)
+            self.assertEqual(n,1);(root/'out.S').write_text(text)
+            run(['aarch64-linux-gnu-gcc','-nostdlib','-no-pie','-Wa,--fatal-warnings',
+                 '-Wl,--section-start=.rodata=0x700000','-Wl,--section-start=.targets.back=0x490000',
+                 '-Wl,--section-start=.targets.front=0x610000',root/'out.S','-o',root/'moved'])
+            self.assertEqual(read_table(root/'input','anonymous_table'),
+                             read_table(root/'moved','anonymous_table'))
+
+    def test_unproved_section_target_stays_raw(self):
+        source=SOURCE.replace('control_string: .asciz "raw control"',
+            'control_string: .asciz "raw control"\n.global unknown_table\nunknown_table: .word .Lsection_target-unknown_table')
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);m=self.lift(root,source=source).modules[0]
+            s=next(m.symbols_named('unknown_table'));b=s.referent
+            self.assertNotIsInstance(b.byte_interval.symbolic_expressions.get(b.offset),gtirb.SymAddrAddr)
+
     def test_unrelocated_control_stays_raw(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);m=self.lift(root).modules[0];s=next(m.symbols_named('reltable.control'));b=s.referent
@@ -117,6 +155,14 @@ class RetainedArmPrel32Test(unittest.TestCase):
 .decl symbol(A:address,Z:unsigned,T:symbol,B:symbol,V:symbol,S:unsigned,R:symbol,I:unsigned,N:symbol)
 .decl data_word(A:address,Z:unsigned,V:number)
 .decl symbol_minus_symbol(A:address,Z:unsigned,B:address,C:address,S:unsigned,O:number)
+.decl split_load(A:address,B:address,C:address,T:symbol)
+.decl instruction_get_dest_op(A:address,I:unsigned,O:unsigned)
+.decl op_regdirect_contains_reg(O:unsigned,R:symbol)
+.decl next(A:address,B:address)
+.decl instruction_get_operation(A:address,O:symbol)
+.decl instruction_get_op(A:address,I:unsigned,O:unsigned)
+.decl op_indirect_mapped(O:unsigned,S:symbol,B:symbol,I:symbol,M:number,D:number,Z:unsigned)
+
 binary_format("ELF"). binary_type("EXEC").
 elf_static_relocation_section(".rodata"). data_section(".rodata").
 loaded_section(4096,8192,".rodata"). data_segment(4096,8192).

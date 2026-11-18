@@ -878,6 +878,7 @@ arm64_cfi_lsda_reference(Function,LSDA):-
 // field's offset and is not stable when strings move within .rodata.
 .decl arm64_retained_prel32(EA:address,S:address,Type:symbol,Addend:number)
 .decl arm64_reltable_field(EA:address,Base:address)
+.decl arm64_named_reltable_field(EA:address,Base:address)
 .decl arm64_prel32_data(EA:address,Base:address,Target:address,Offset:number)
 
 arm64_retained_prel32(EA,S,Type,Addend):-
@@ -888,17 +889,66 @@ arm64_retained_prel32(EA,S,Type,Addend):-
     symbol(S,_,Type,_,_,SectionIndex,".symtab",Index,_),
     SectionIndex > 0, SectionIndex < 0xff00,
     data_word(EA,4,Diff),
-    (as(S,number)+Addend-as(EA,number)-Diff) % 4294967296 = 0,
-    !symbol_minus_symbol(EA,_,_,_,_,_).
+    (as(S,number)+Addend-as(EA,number)-Diff) % 4294967296 = 0.
 
-arm64_reltable_field(EA,Base):-
+arm64_named_reltable_field(EA,Base):-
     arm64_retained_prel32(EA,_,_,_),
     symbol(Base,Size,"OBJECT",_,_,_,".symtab",_,Name),
     substr(Name,0,9) = "reltable.",
     Base <= EA, EA+4 <= Base+Size, (EA-Base) % 4 = 0.
 
+// Anonymous prefixes: adjacent named relocations with addends 4*i and
+// 4*(i+1) agree on the base. Walk retained fields only, never an address range.
+.decl arm64_prel32_prefix_seed(Base:address,Last:address)
+.decl arm64_prel32_prefix(Base:address,Last:address)
+.decl arm64_prel32_member(Base:address,Last:address,EA:address)
+.decl arm64_prel32_bad_prefix(Base:address,Last:address)
+.decl arm64_prel32_anonymous(EA:address,Base:address)
+.decl arm64_prel32_ambiguous(EA:address)
+
+arm64_prel32_prefix_seed(Base,EA+4):-
+    arm64_retained_prel32(EA,_,T,A), T != "SECTION", A >= 4, A % 4 = 0,
+    arm64_retained_prel32(EA+4,_,T2,A+4), T2 != "SECTION",
+    Base = as(as(EA,number)-A,address), Base <= EA,
+    arm64_retained_prel32(Base,_,_,_).
+arm64_prel32_prefix(Base,Last):-
+    arm64_prel32_prefix_seed(Base,_),
+    Last = max End : { arm64_prel32_prefix_seed(Base,End) }.
+arm64_prel32_member(Base,Last,Base):- arm64_prel32_prefix(Base,Last).
+arm64_prel32_member(Base,Last,EA+4):-
+    arm64_prel32_member(Base,Last,EA), EA+4 <= Last,
+    arm64_retained_prel32(EA+4,_,_,_).
+arm64_prel32_bad_prefix(Base,Last):-
+    arm64_prel32_member(Base,Last,EA),
+    arm64_retained_prel32(EA,_,T,A), T != "SECTION",
+    A != as(EA-Base,number).
+arm64_prel32_anonymous(EA,Base):-
+    arm64_prel32_member(Base,Last,Last),
+    arm64_prel32_member(Base,Last,EA),
+    !arm64_prel32_bad_prefix(Base,Last).
+
+// A direct signed-offset lookup proves its own first field even when only
+// one named neighbour exists: ADRP/ADD base; LDRSW indexed; ADD base+offset.
+arm64_prel32_anonymous(Base,Base):-
+    arm64_retained_prel32(Base,_,_,_), split_load(_,Lo,Base,"ADD"),
+    instruction_get_dest_op(Lo,_,BaseOp), op_regdirect_contains_reg(BaseOp,Reg),
+    next(Lo,Load), instruction_get_operation(Load,"LDRSW"),
+    instruction_get_op(Load,1,Mem), op_indirect_mapped(Mem,"NONE",Reg,_,4,0,4),
+    instruction_get_op(Load,2,ValueOp), op_regdirect_contains_reg(ValueOp,Value),
+    next(Load,Add), instruction_get_operation(Add,"ADD"),
+    instruction_get_op(Add,1,RegOp), op_regdirect_contains_reg(RegOp,Reg),
+    instruction_get_op(Add,2,OffsetOp), op_regdirect_contains_reg(OffsetOp,Value).
+
+arm64_prel32_ambiguous(EA):-
+    arm64_prel32_anonymous(EA,B1), arm64_prel32_anonymous(EA,B2), B1 != B2.
+arm64_reltable_field(EA,Base):- arm64_named_reltable_field(EA,Base).
+arm64_reltable_field(EA,Base):-
+    arm64_prel32_anonymous(EA,Base), !arm64_prel32_ambiguous(EA),
+    !arm64_named_reltable_field(EA,_).
+
 arm64_prel32_data(EA,Base,Target,0):-
     arm64_retained_prel32(EA,S,_,Addend),
+    !symbol_minus_symbol(EA,_,_,_,_,_),
     arm64_reltable_field(EA,Base),
     Target = as(as(S,number)+Addend-as(EA,number)+as(Base,number),address),
     data_segment(Beg,End), Beg <= Target, Target < End.
@@ -908,6 +958,7 @@ arm64_prel32_data(EA,Base,Target,0):-
 // use this generic branch.
 arm64_prel32_data(EA,EA,S,Addend):-
     arm64_retained_prel32(EA,S,Type,Addend), Type != "SECTION",
+    !symbol_minus_symbol(EA,_,_,_,_,_),
     !arm64_reltable_field(EA,_),
     data_segment(Beg,End), Beg <= S, S < End.
 
