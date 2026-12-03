@@ -24,6 +24,43 @@
 This module deals exclusively with detecting jump tables with relative addresses.
 */
 
+// A symbol stops the propagation of a relative jump table, because a separate
+// data object at an entry boundary usually means the table ends there.
+// Clang leaves stale LOCAL mapping symbols in .eh_frame whose values point
+// below their own section (into .eh_frame_hdr / .rodata), and those must not
+// cut a table.  Ignore mapping symbols and symbols whose value is outside the
+// section they name; only for RISC-V, where this layout occurs.
+.decl table_stop_symbol(EA:address)
+
+.decl riscv_bounded_table_labels()
+riscv_bounded_table_labels():-
+    riscv_isa(),
+    option("enable-riscv-jump-table-d1").
+
+.decl symbol_outside_section(EA:address,Index:unsigned)
+symbol_outside_section(EA,Index):-
+    symbol(EA,_,_,_,_,Index,_,_,_),
+    section(_,Size,SectionEA,_,Index),
+    (
+        EA < SectionEA;
+        SectionEA + Size <= EA
+    ).
+
+.decl ignored_table_symbol(EA:address)
+ignored_table_symbol(EA):-
+    symbol(EA,_,_,_,_,_,_,_,Name),
+    riscv_isa(),
+    option("enable-riscv-jump-table-a"),
+    (
+        avoid_symbols(Name)
+        ;
+        symbol_outside_section(EA,_)
+    ).
+
+table_stop_symbol(EA):-
+    symbol(EA,_,_,_,_,_,_,_,_),
+    !ignored_table_symbol(EA).
+
 .decl take_address(Src:address,Address_taken:address)
 
 take_address(Src,Address):-
@@ -250,7 +287,19 @@ jump_table_max(TableStart2,TableStart2+IndexValue*Size2):-
     EA1 != EA2,
     jump_table_element_access(EA2,Size2,TableStart2,Reg),
     TableStart1 != TableStart2,
-    TableAddress = range(TableStart1,TableEnd1+Size1,Size1),
+    // A register bound can span most of the address space. Only words in
+    // loaded byte intervals can pass data_uword. Intersect each interval
+    // with the original range, preserving the stride relative to TableStart1.
+    byte_interval(Beg,End), Beg != End,
+    Size1 > 0, Stop = TableEnd1+Size1, TableStart1 < Stop,
+    Low = max(Beg,TableStart1),
+    High = min(End-1,Stop-1),
+    Low <= High,
+    FirstIndex = (Low-TableStart1)/Size1,
+    LastIndex = (High-TableStart1)/Size1,
+    Index = range(FirstIndex,LastIndex+1,1),
+    TableAddress = TableStart1+Index*Size1,
+    TableAddress >= Low,
     data_uword(TableAddress,Size1,IndexValue).
 
 /**
@@ -270,6 +319,14 @@ jump_table_start(EA_jump,Size,TableStart,as(Base,address),Scale):-
         reg_call(EA_jump,_);
         reg_jump(EA_jump,_)
     ),
+    code(EA_jump).
+
+// The same relative destination may be spilled and consumed by jmp *slot.
+jump_table_start(EA_jump,Size,TableStart,as(Base,address),Scale):-
+    jump_table_element_access(EA,Size,TableStart,_),
+    value_reg(EA_add,RegJump,EA,Reg,Scale,Base,_),
+    Reg != "NONE",
+    stack_indirect_jump(EA_add,RegJump,EA_jump),
     code(EA_jump).
 
 //  mov REG, TableReference
@@ -383,11 +440,44 @@ relative_jump_table_entry_candidate(EA,TableStart,Size,Reference,Dest,Scale,Offs
     EA = LastEA + Size,
     jump_table_max(TableStart,TableEnd),
     TableEnd >= EA,
-    !symbol(EA,_,_,_,_,_,_,_,_),
+    (
+        !table_stop_symbol(EA)
+        ;
+        // A symbol inside an already bounded table (the GCC interior data
+        // anchor) is a label, not a boundary.
+        riscv_bounded_table_labels(),
+        jump_table_max(TableStart,TableEnd),
+        EA <= TableEnd
+    ),
     data_segment(BegData,EndData), BegData <= TableStart, EA+Size <= EndData,
     relative_jump_table_entry_target(EA,TableStart,Size,Reference,Dest,Scale).
 
 .decl discarded_jump_table_entry(TableStart:address,TableRef:address,EA:address)
+
+// A data operand that names an interior entry of a table whose bound is
+// already proven (the GCC anchor at entry 20 of llhttp_method_name) is a
+// label, not the end of the table.  RISC-V uses an interior data anchor for
+// byte tables at negative offsets; keep the relative interpretation.
+.decl bounded_interior_jump_table_entry(EA:address,TableStart:address,Ref:address)
+
+bounded_interior_jump_table_entry(EA,TableStart,Ref):-
+    riscv_bounded_table_labels(),
+    relative_jump_table_entry_candidate(EA,TableStart,4,Ref,_,_,_),
+    jump_table_max(TableStart,TableEnd),
+    EA <= TableEnd.
+
+// A separate data reference can name an interior entry of a bounded table.
+// Retained PC32 relocations and the proven index limit preserve that entry's
+// relative interpretation. Section edges and other table starts still stop it.
+.decl bounded_pc32_jump_table_entry(EA:address,TableStart:address,Ref:address)
+
+bounded_pc32_jump_table_entry(EA,TableStart,TableStart):-
+    binary_format("ELF"), binary_isa("X64"), !binary_type("REL"),
+    relative_jump_table_entry_candidate(EA,TableStart,4,TableStart,_,1,0),
+    jump_table_max(TableStart,End), EA <= End,
+    relocation(EA,"PC32",_,_,_,Section,_),
+    relocation(TableStart,"PC32",_,_,_,Section,_),
+    elf_static_relocation_section(Section).
 
 // Prefer jump tables where TableRef = TableStart, if there is a conflict.
 discarded_jump_table_entry(TableStart,TableRef1,TableStart):-
@@ -400,7 +490,9 @@ discarded_jump_table_entry(TableStart,TableRef1,TableStart):-
 discarded_jump_table_entry(TableStart,Ref,EA):-
     relative_jump_table_entry_candidate(EA,TableStart,Size,Ref,_,_,_),
     (
-        symbolic_operand(_,_,Limit,"data");
+        symbolic_operand(_,_,Limit,"data"),
+        !bounded_pc32_jump_table_entry(EA,TableStart,Ref),
+        !bounded_interior_jump_table_entry(EA,TableStart,Ref);
         data_segment(Limit,_);
         data_segment(_,Limit);
         jump_table_start(_,_,Limit,_,_)
@@ -444,7 +536,15 @@ relative_jump_table_entry(EA,TableStart,Size,Reference,Dest,Scale,Offset):-
     relative_jump_table_entry(LastEA,TableStart,Size,Reference,_,Scale,Offset),
     !jump_table_max(TableStart,_),
     EA = LastEA + Size,
-    !symbol(EA,_,_,_,_,_,_,_,_),
+    (
+        !table_stop_symbol(EA)
+        ;
+        // A symbol inside an already bounded table (the GCC interior data
+        // anchor) is a label, not a boundary.
+        riscv_bounded_table_labels(),
+        jump_table_max(TableStart,TableEnd),
+        EA <= TableEnd
+    ),
     data_segment(BegData,EndData), BegData <= TableStart, EA+Size <= EndData,
     next_data_limit(Prev, Next), Prev < EA, Next >= EA+Size,
     relative_jump_table_entry_target(EA,TableStart,Size,Reference,Dest,Scale).

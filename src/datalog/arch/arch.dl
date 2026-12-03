@@ -559,6 +559,10 @@ lra_vector_register(""):- false.
 /** Registers whose values may be changed by a standard function call. */
 .decl lra_caller_saved(Reg:register)
 
+// DWARF columns used by CFI's unwind rules (only tracked registers matter).
+.decl lra_dwarf_register(Reg:register,Column:unsigned)
+lra_dwarf_register("",0):- false.
+
 lra_caller_saved(""):-
     false.
 

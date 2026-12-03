@@ -234,7 +234,14 @@ value_reg_limit(EA,EA_fallthrough,Reg,FallthroughValue,FallthroughLT):-
         swapped_condition(CC,EffectiveCC)
     ),
     limit_type_map(EffectiveCC,BranchLT,FallthroughLT,BranchOffset,FallthroughOffset),
-    reg_def_use.block_last_def(EA,EA_regdef,ConstReg),
+    (
+        reg_def_use.block_last_def(EA,EA_regdef,ConstReg)
+        ;
+        // RISC-V hoists the bound (`li s5,10`) out of the dispatch block.
+        // The reaching definition still bounds the index, so accept it.
+        riscv_isa(),
+        reg_def_use.def_used(EA_regdef,ConstReg,EA,_)
+    ),
     arch.move_reg_imm(EA_regdef,ConstReg,Immediate,_),
     track_register(Reg),
     direct_jump(EA,EA_branch),

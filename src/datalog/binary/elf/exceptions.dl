@@ -141,6 +141,9 @@ fde_instruction_block_offset(FdeAddr,Index,LocalIndex,Block,Offset):-
 
 fde_block_addresses(FdeAddr,StartAdjusted,EndAddrAdjusted):-
     fde_entry(FdeAddr,_,_,Start,EndAddr,_),
+    // Empty ranges cover no block; mapping their endpoints independently
+    // would start CFI in one block and end it in the preceding block.
+    Start < EndAddr,
     (
         refined_block(Start),
         StartAdjusted = Start
@@ -184,7 +187,11 @@ symbol_minus_symbol(EA,Size,Symbol1,Symbol2,Scale,Offset):-
 // If the second address is the end of the section, create `boundary_sym_expr`
 // for the address.
 boundary_sym_expr(EA, Dest,"lsda_symbol_minus_symbol"):-
-    lsda_symbol_minus_symbol(EA,_,Sym1,Dest,_,_,_),
+    lsda_symbol_minus_symbol(EA,_,Sym1,Dest,_,_,Reason),
+    // A type entry names an object (or its indirection), even when that
+    // object's start is also the preceding section's end. Binding it to an
+    // END label would detach it from the object when sections are relocated.
+    Reason != "type-table",
     loaded_section(_,Dest,_),
     // Do not create an END symbol when Sym1 == Dest, which means the guarded
     // region starts exactly at the function entry point (offset 0 from the

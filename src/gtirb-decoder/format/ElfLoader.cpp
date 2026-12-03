@@ -28,6 +28,8 @@
 #include "../Relations.h"
 #include "../arch/RiscVUtil.h"
 
+#include <optional>
+
 void ElfDynamicEntryLoader(const gtirb::Module &Module, souffle::SouffleProgram &Program)
 {
     std::vector<relations::DynamicEntry> DynamicEntries;
@@ -47,6 +49,13 @@ void ElfDynamicEntryLoader(const gtirb::Module &Module, souffle::SouffleProgram 
 void ElfSymbolLoader(const gtirb::Module &Module, souffle::SouffleProgram &Program)
 {
     std::vector<relations::Symbol> Symbols;
+    if(auto* Count = Module.getAuxData<gtirb::schema::RiscvRecoveredStaticSymbols>())
+    {
+        auto* Relation = Program.getRelation("riscv_recovered_static_symbols");
+        souffle::tuple Row(Relation);
+        Row << *Count;
+        Relation->insert(Row);
+    }
 
     // Find extra ELF symbol information in aux data.
     auto *SymbolInfo = Module.getAuxData<gtirb::schema::ElfSymbolInfo>();
@@ -211,6 +220,109 @@ ElfExceptionDecoder::ElfExceptionDecoder(const gtirb::Module &module)
                                              gccExcept, addressGccExcept);
 }
 
+namespace
+{
+// Keep only the part of CFI needed by liveness: whether a caller register is
+// recovered elsewhere, and which current registers the unwind rules read.
+// Slot offsets are irrelevant here. -1 denotes a slot/value/undefined rule;
+// a nonnegative value denotes another register column.
+struct UnwindRegisters
+{
+    std::map<uint64_t, int64_t> Saved;
+    std::optional<uint64_t> Cfa;
+    bool Unknown = false;
+};
+
+void addUnwindRegisters(souffle::SouffleProgram &Program, const EHP::FDEContents_t &Fde)
+{
+    auto *SavedRelation = Program.getRelation("fde_saved_register");
+    auto *ReadRelation = Program.getRelation("fde_unwind_register");
+    auto *UnknownRelation = Program.getRelation("fde_unwind_unknown");
+    UnwindRegisters State;
+    std::vector<UnwindRegisters> Remembered;
+    auto Apply = [&](const EHP::EHProgramInstruction_t &Insn, const UnwindRegisters &Initial) {
+        auto [Name, Reg, Other] = Insn.decode();
+        if(Name == "remember_state")
+            Remembered.push_back(State);
+        else if(Name == "restore_state")
+        {
+            State = Remembered.back();
+            Remembered.pop_back();
+        }
+        else if(Name == "restore" || Name == "restore_extended")
+        {
+            auto It = Initial.Saved.find(Reg);
+            if(It == Initial.Saved.end())
+                State.Saved.erase(Reg);
+            else
+                State.Saved[Reg] = It->second;
+        }
+        else if(Name == "same_value")
+            State.Saved.erase(Reg);
+        else if(Name == "register")
+            State.Saved[Reg] = Other;
+        else if(Name == "offset" || Name == "offset_extended" || Name == "offset_extended_sf"
+                || Name == "val_offset" || Name == "val_offset_sf" || Name == "undefined")
+            State.Saved[Reg] = -1;
+        else if(Name == "def_cfa" || Name == "def_cfa_sf" || Name == "def_cfa_register")
+            State.Cfa = Reg;
+        else if(Name != "nop" && Name != "def_cfa_offset" && Name != "def_cfa_offset_sf"
+                && Name != "args_size")
+        {
+            // AArch64 negate_ra_state and GNU args_size do not change the
+            // general-register sources of an unwind. Other opaque directives
+            // (notably DWARF expressions) require all registers at calls.
+            const auto &Bytes = Insn.getBytes();
+            if(Bytes[0] != 0x2d && Bytes[0] != 0x2e)
+                State.Unknown = true;
+        }
+    };
+    auto Emit = [&](uint64_t Begin, uint64_t End) {
+        if(Begin == End)
+            return;
+        if(State.Unknown)
+        {
+            souffle::tuple Row(UnknownRelation);
+            Row << Begin << End;
+            UnknownRelation->insert(Row);
+            return;
+        }
+        auto Read = [&](uint64_t Column) {
+            souffle::tuple Row(ReadRelation);
+            Row << Begin << End << Column;
+            ReadRelation->insert(Row);
+        };
+        if(State.Cfa)
+            Read(*State.Cfa);
+        for(auto [Column, Source] : State.Saved)
+        {
+            souffle::tuple Row(SavedRelation);
+            Row << Begin << End << Column;
+            SavedRelation->insert(Row);
+            if(Source >= 0)
+                Read(Source);
+        }
+    };
+    const UnwindRegisters Empty;
+    for(const auto *Insn : *Fde.getCIE().getProgram().getInstructions())
+        Apply(*Insn, Empty);
+    const UnwindRegisters Initial = State;
+    uint64_t Begin = Fde.getStartAddress();
+    for(const auto *Insn : *Fde.getProgram().getInstructions())
+    {
+        uint64_t End = Begin;
+        if(Insn->advance(End, Fde.getCIE().getCAF()))
+        {
+            Emit(Begin, End);
+            Begin = End;
+        }
+        else
+            Apply(*Insn, Initial);
+    }
+    Emit(Begin, Fde.getEndAddress());
+}
+} // namespace
+
 void ElfExceptionDecoder::addExceptionInformation(souffle::SouffleProgram &Program)
 {
     auto *cieRelation = Program.getRelation("cie_entry");
@@ -235,6 +347,7 @@ void ElfExceptionDecoder::addExceptionInformation(souffle::SouffleProgram &Progr
     {
         fdeRelation->insert(getFDE(fdeRelation, fde));
         fdePtrLocationsRelation->insert(getFDEPointerLocations(fdePtrLocationsRelation, fde));
+        addUnwindRegisters(Program, *fde);
 
         // First iterate over instructions in the CIE in reverse order
         // to obtain their addresses from the end of the CIE.

@@ -100,6 +100,14 @@ private:
     void updateVersionMap(const LIEF::ELF::Symbol& Symbol, const std::string& TableName,
                           uint64_t TableIndex);
 
+    // LIEF caps static symbols. Only recover needed RV64 entries past its prefix.
+    void recoverRiscvStaticSymbols();
+    std::map<uint64_t, SymbolKey> RecoveredStaticSymbols;
+    // Offset, raw r_info (symbol index + type), explicit addend, RELA/REL.
+    using RawRelocationIdentity = std::tuple<uint64_t, uint64_t, uint64_t, bool>;
+    std::set<std::pair<RawRelocationIdentity, std::string>> RetainedStaticRelocations;
+    std::set<RawRelocationIdentity> DynamicRelocations;
+
     std::string getVersionedName(const SymbolKey& Key);
 
     // TODO: Handle duplicate section names?

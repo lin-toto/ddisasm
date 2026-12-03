@@ -621,6 +621,7 @@ gtirb::SymAttributeSet buildSymbolicExpressionAttributes(
         {"G2", gtirb::SymAttribute::G2},
         {"G3", gtirb::SymAttribute::G3},
         {"LO12", gtirb::SymAttribute::LO12},
+        {"HI12", gtirb::SymAttribute::HI12},
         // MIPS
         {"HI", gtirb::SymAttribute::HI},
         {"LO", gtirb::SymAttribute::LO},
@@ -965,7 +966,7 @@ void buildBSS(gtirb::Context &context, gtirb::Module &module, souffle::SoufflePr
 }
 
 void buildDataBlocks(gtirb::Context &Context, gtirb::Module &Module,
-                     souffle::SouffleProgram &Program)
+                     souffle::SouffleProgram &Program, const PlainDataWords &PlainWords)
 {
     auto SymbolicExprs = convertSortedRelation<VectorByEA<SymbolicExpr>>("symbolic_expr", Program);
     auto SymbolMinusSymbol = convertSortedRelation<VectorByEA<SymExprSymbolMinusSymbol>>(
@@ -1004,8 +1005,12 @@ void buildDataBlocks(gtirb::Context &Context, gtirb::Module &Module,
                     uint64_t blockOffset = CurrentAddr - *ByteInterval.getAddress();
                     gtirb::Offset Offset = gtirb::Offset(ByteInterval.getUUID(), blockOffset);
 
-                    // symbolic expression created from relocation
-                    if(const auto SymExpr = SymbolicExprs.find(CurrentAddr);
+                    // Keep the block's extent and original bytes, with no expression or size entry.
+                    if(const auto Word = PlainWords.find(CurrentAddr); Word != PlainWords.end())
+                    {
+                        DataBlock = gtirb::DataBlock::Create(Context, Word->second);
+                    }
+                    else if(const auto SymExpr = SymbolicExprs.find(CurrentAddr);
                        SymExpr != SymbolicExprs.end())
                     {
                         DataBlock = gtirb::DataBlock::Create(Context, SymExpr->Size);
@@ -1556,6 +1561,62 @@ void buildCfiDirectives(gtirb::Module &Module, souffle::SouffleProgram &Program)
     Module.addAuxData<gtirb::schema::CfiDirectives>(std::move(CfiDirectives));
 }
 
+// Resolve ambiguous ARM LSDA spellings only after referents are connected.
+// Unique names retain the exact CFI UUID emitted by buildCfiDirectives.
+void resolveArm64CfiLsdaSymbols(gtirb::Context &Context, gtirb::Module &Module,
+                                souffle::SouffleProgram &Program)
+{
+    auto *References = Program.getRelation("arm64_cfi_lsda_reference");
+    auto *Cfi = Module.getAuxData<gtirb::schema::CfiDirectives>();
+    if(!References || !Cfi)
+        return;
+    std::map<gtirb::Addr, gtirb::Addr> Targets;
+    for(auto &Row : *References)
+    {
+        gtirb::Addr Function, Target;
+        Row >> Function >> Target;
+        Targets.emplace(Function, Target);
+    }
+    for(auto &[Offset, Directives] : *Cfi)
+    {
+        auto *Block = gtirb::dyn_cast_or_null<gtirb::CodeBlock>(
+            gtirb::Node::getByUUID(Context, Offset.ElementId));
+        if(!Block || !Block->getAddress())
+            continue;
+        auto Target = Targets.find(*Block->getAddress() + Offset.Displacement);
+        if(Target == Targets.end())
+            continue;
+        for(auto &[Directive, Operands, Uuid] : Directives)
+        {
+            if(Directive != ".cfi_lsda")
+                continue;
+            auto *Symbol = gtirb::dyn_cast_or_null<gtirb::Symbol>(
+                gtirb::Node::getByUUID(Context, Uuid));
+            if(!Symbol)
+                continue;
+            auto Candidates = Module.findSymbols(Symbol->getName());
+            if(std::distance(Candidates.begin(), Candidates.end()) <= 1)
+                continue;
+            gtirb::Symbol *Resolved = nullptr;
+            for(auto &Candidate : Candidates)
+            {
+                auto *Data = Candidate.getReferent<gtirb::DataBlock>();
+                auto *Interval = Data ? Data->getByteInterval() : nullptr;
+                auto *Section = Interval ? Interval->getSection() : nullptr;
+                if(Section && Section->isFlagSet(gtirb::SectionFlag::Loaded)
+                   && Candidate.getAddress() == Target->second)
+                {
+                    Resolved = &Candidate;
+                    break;
+                }
+            }
+            if(!Resolved)
+                throw std::runtime_error("No AArch64 LSDA symbol at its recovered address");
+            Uuid = Resolved->getUUID();
+        }
+    }
+}
+
 void buildSehTable(gtirb::Module &Module, souffle::SouffleProgram &Program)
 {
     if(Module.getFileFormat() != gtirb::FileFormat::PE)
@@ -1886,6 +1947,25 @@ void buildArchInfo(gtirb::Module &Module, souffle::SouffleProgram &Program)
     }
 }
 
+void buildRiscvSpilledPcrelAnchors(gtirb::Module &Module, souffle::SouffleProgram &Program)
+{
+    Module.removeAuxData<gtirb::schema::RiscvDataflowPcrelAnchors>();
+    if(auto Rows = Program.getRelation("riscv_spilled_pcrel_anchor"))
+    {
+        gtirb::schema::RiscvDataflowPcrelAnchors::Type Anchors;
+        for(auto &Output : *Rows)
+        {
+            uint64_t High;
+            Output >> High;
+            Anchors.insert(High);
+        }
+        if(!Anchors.empty())
+        {
+            Module.addAuxData<gtirb::schema::RiscvDataflowPcrelAnchors>(std::move(Anchors));
+        }
+    }
+}
+
 void buildRiscvUnresolvedPcrelReferences(gtirb::Module &Module, souffle::SouffleProgram &Program)
 {
     Module.removeAuxData<gtirb::schema::RiscvUnresolvedPcrelReferences>();
@@ -1936,8 +2016,66 @@ void removePreviousModuleContent(gtirb::Module &Module)
         }
     }
 }
+// A register may carry an AUIPC value through a copy or spill/reload. Preserve
+// exact relocation provenance for the printer, without authorizing inferred
+// members of the same physical HI group through another symbol alias.
+void buildRiscvRetainedPcrelAnchors(gtirb::Module &Module, souffle::SouffleProgram &Program)
+{
+    const auto *Arch = Module.getAuxData<gtirb::schema::ArchInfo>();
+    if(Module.getFileFormat() != gtirb::FileFormat::ELF || !Arch
+       || !Arch->count("ISA") || (Arch->at("ISA") != "RISCV32" && Arch->at("ISA") != "RISCV64"))
+        return;
+    std::set<gtirb::UUID> Proven;
+    const auto *Relocs = Module.getAuxData<gtirb::schema::Relocations>();
+    const auto *Sections = Module.getAuxData<gtirb::schema::ElfStaticRelocationSections>();
+    if(Relocs && Sections && !Sections->empty())
+    {
+        std::map<uint64_t, uint64_t> SymbolAddresses;
+        for(auto &Row : *Program.getRelation("riscv_retained_pcrel_symbol"))
+        {
+            uint64_t Index, Address;
+            Row >> Index >> Address;
+            SymbolAddresses.emplace(Index, Address);
+        }
+        std::map<uint64_t, std::set<uint64_t>> Targets;
+        std::set<uint64_t> Conflicts;
+        for(const auto &[EA, Type, Name, Addend, Index, Section, Format] : *Relocs)
+        {
+            if((Type == "PCREL_LO12_I" || Type == "PCREL_LO12_S")
+               && Format == "RELA" && Sections->count(Section) && SymbolAddresses.count(Index))
+                Targets[EA].insert(SymbolAddresses.at(Index) + Addend);
+            else if(Type != "RELAX" && Type != "NONE")
+                Conflicts.insert(EA);
+        }
+        std::map<gtirb::Addr, std::set<gtirb::UUID>> Anchors;
+        std::set<gtirb::Addr> Unproven;
+        for(auto SEE : Module.symbolic_expressions())
+        {
+            const auto *Low = std::get_if<gtirb::SymAddrConst>(&SEE.getSymbolicExpression());
+            if(!Low || !Low->Attributes.count(gtirb::SymAttribute::PCREL)
+               || !Low->Attributes.count(gtirb::SymAttribute::LO) || !Low->Sym
+               || !Low->Sym->getAddress())
+                continue;
+            auto High = *Low->Sym->getAddress();
+            Anchors[High].insert(Low->Sym->getUUID());
+            auto Base = SEE.getByteInterval()->getAddress();
+            auto EA = Base ? static_cast<uint64_t>(*Base) + SEE.getOffset() : 0;
+            auto Witness = Targets.find(EA);
+            if(!Base || Low->Offset || !Low->Sym->getReferent<gtirb::CodeBlock>()
+               || Conflicts.count(EA) || Witness == Targets.end()
+               || Witness->second != std::set<uint64_t>{static_cast<uint64_t>(High)})
+                Unproven.insert(High);
+        }
+        for(const auto &[High, Symbols] : Anchors)
+            if(!Unproven.count(High))
+                Proven.insert(Symbols.begin(), Symbols.end());
+    }
+    Module.addAuxData<gtirb::schema::RiscvRetainedPcrelAnchors>(std::move(Proven));
+}
+
 void disassembleModule(gtirb::Context &Context, gtirb::Module &Module,
-                       souffle::SouffleProgram &Program, bool SelfDiagnose)
+                       souffle::SouffleProgram &Program, bool SelfDiagnose,
+                       const PlainDataWords &PlainWords)
 {
     removeSectionSymbols(Context, Module);
     removeEntryPoint(Module);
@@ -1946,7 +2084,7 @@ void disassembleModule(gtirb::Context &Context, gtirb::Module &Module,
     buildSymbolForwarding(Context, Module, Program);
     buildCodeBlocks(Context, Module, Program);
     buildLiveRegisters(Module, Program);
-    buildDataBlocks(Context, Module, Program);
+    buildDataBlocks(Context, Module, Program, PlainWords);
     buildAlignments(Module, Program);
     buildCodeSymbolicInformation(Module, Program);
     buildCfiDirectives(Module, Program);
@@ -1955,6 +2093,7 @@ void disassembleModule(gtirb::Context &Context, gtirb::Module &Module,
     buildFunctions(Module, Program);
     // This should be done after creating all the symbols.
     connectSymbolsToBlocks(Context, Module, Program);
+    resolveArm64CfiLsdaSymbols(Context, Module, Program);
     // These functions should not create additional symbols.
     buildCFG(Context, Module, Program);
     completeArm64PageReferences(Module);
@@ -1965,28 +2104,46 @@ void disassembleModule(gtirb::Context &Context, gtirb::Module &Module,
     removeSymbolVersionsFromNames(Module);
     buildArchInfo(Module, Program);
     buildRiscvUnresolvedPcrelReferences(Module, Program);
+    buildRiscvSpilledPcrelAnchors(Module, Program);
+    buildRiscvRetainedPcrelAnchors(Module, Program);
     if(Module.getISA() == gtirb::ISA::ARM)
     {
         shiftThumbBlocks(Module);
     }
 }
 
-void checkAmbiguousDataPointers(AnalysisPassResult &Result, souffle::SouffleProgram &Program,
-                                bool AllowAmbiguousDataPointers)
+PlainDataWords checkAmbiguousDataPointers(AnalysisPassResult &Result,
+                                         souffle::SouffleProgram &Program,
+                                         bool AllowAmbiguousDataPointers)
 {
     // Group by original object (or section for anonymous data), rather than
     // printing thousands of words from a large table. Keep a deterministic
     // first example and count so diagnostics remain useful on real binaries.
-    std::map<std::string, std::set<std::tuple<uint64_t, uint64_t, uint64_t>>> Objects;
+    using WordsByOwner = std::map<std::string, std::set<std::tuple<uint64_t, uint64_t, uint64_t>>>;
+    WordsByOwner Objects, Unaligned;
+    PlainDataWords PlainWords;
     for(auto &Output : *Program.getRelation("ambiguous_data_pointer"))
     {
         uint64_t EA, Size, Value;
         std::string Source;
         Output >> EA >> Size >> Value >> Source;
-        Objects[Source].emplace(EA, Size, Value);
+        auto &Group = AllowAmbiguousDataPointers && Size && EA % Size ? Unaligned : Objects;
+        Group[Source].emplace(EA, Size, Value);
+    }
+    for(const auto &[Name, Words] : Unaligned)
+    {
+        for(const auto &[EA, Size, Value] : Words)
+        {
+            PlainWords.emplace(gtirb::Addr(EA), Size);
+            std::stringstream Warning;
+            Warning << "Keeping ambiguous data pointer guess as plain data. Unaligned word at 0x"
+                    << std::hex << EA << " (" << std::dec << Size << " bytes, value 0x"
+                    << std::hex << Value << ", source " << Name << ").";
+            Result.Warnings.push_back(Warning.str());
+        }
     }
     if(Objects.empty())
-        return;
+        return PlainWords;
 
     std::stringstream Message;
     Message << (AllowAmbiguousDataPointers ? "Allowing" : "Refusing")
@@ -2005,6 +2162,30 @@ void checkAmbiguousDataPointers(AnalysisPassResult &Result, souffle::SouffleProg
     // --ignore-errors is deliberately not an opt-in to this unsafe policy.
     auto &Messages = AllowAmbiguousDataPointers ? Result.Warnings : Result.Errors;
     Messages.push_back(Message.str());
+    return PlainWords;
+}
+
+// A spilled-AUIPC pair that remains numeric cannot survive relayout. This is
+// fatal (and is not waived by --ignore-errors or by the ambiguous-data-pointer
+// override) so the numeric fallback can never pass silently again.
+void checkRiscvSpilledAuipcEscapes(AnalysisPassResult &Result,
+                                   souffle::SouffleProgram &Program)
+{
+    auto *Escapes = Program.getRelation("riscv_spilled_auipc_escape");
+    if(!Escapes || Escapes->size() == 0)
+        return;
+    for(auto &Output : *Escapes)
+    {
+        uint64_t High, Low;
+        std::string Reason;
+        Output >> High >> Low >> Reason;
+        std::stringstream Error;
+        Error << "refusing RISC-V lift: AUIPC at 0x" << std::hex << High
+              << " reaches the data access at 0x" << Low
+              << " through a stack spill but neither half is symbolic (" << Reason
+              << ").";
+        Result.Errors.push_back(Error.str());
+    }
 }
 
 // Validate the constructed IR as well as the Datalog export. This remains

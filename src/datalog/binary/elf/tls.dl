@@ -527,9 +527,8 @@ tls_relative_operand(EA,Index,Dest,Type):-
 
 // Local Executable (LE) TLS model,
 //   i.e. mov $var@tpoff, %rax
-//        mov %fs:0(%rax), %rdx
+//        mov %fs:0(%rax), %rdx        (or add %fs:0, %rax; or add %rax, TP)
 tls_relative_operand(EA,Index,Dest,Type):-
-    tls_segment_register(Reg),
     (
         binary_isa("X64"),
         Type = "TPOFF"
@@ -537,12 +536,17 @@ tls_relative_operand(EA,Index,Dest,Type):-
         binary_isa("X86"),
         Type = "NTPOFF"
     ),
-    const_value_reg_used(IndEA,EA,_,OffReg,Offset),
-    Offset < 0,
-    instruction_get_op(IndEA,_,Op),
-    op_indirect(Op,Reg,OffReg0,"NONE",_,0,_),
-    reg_map_nullable(OffReg0,OffReg),
+    (
+        const_value_reg_used(IndEA,EA,_,OffReg,Offset),
+        tls_offset_use(IndEA,OffReg)
+        ;
+        // Value analysis skips a mov whose register never feeds an address,
+        // as when the TLS address is only passed or stored.
+        tls_offset_use(IndEA,OffReg),
+        reg_def_use.def_used(EA,OffReg,IndEA,_)
+    ),
     arch.move_reg_imm(EA,OffReg,Offset,Index),
+    Offset < 0,
     tls_segment(_,TlsEnd,Align),
     Base = as(@functor_aligned(TlsEnd, max(Align,1)),number),
     Dest = as(Base+Offset,address).
@@ -551,7 +555,6 @@ tls_relative_operand(EA,Index,Dest,Type):-
 //   i.e. mov REG, FS:[0]
 //        lea REG, [REG + X@TPOFF]
 tls_relative_operand(EA_used,Index,Dest,Type):-
-    tls_segment_register(Reg),
     (
         binary_isa("X64"),
         Type = "TPOFF"
@@ -559,14 +562,81 @@ tls_relative_operand(EA_used,Index,Dest,Type):-
         binary_isa("X86"),
         Type = "NTPOFF"
     ),
-    instruction_get_op(EA_def,_,Op_def),
-    op_indirect(Op_def,Reg,"NONE","NONE",_,0,_),
-    reg_def_use.def_used(EA_def,_,EA_used,Index),
+    tls_thread_pointer(EA_def,Pointer),
+    reg_def_use.def_used(EA_def,Pointer,EA_used,Index),
     instruction_get_op(EA_used,Index,Op_used),
     op_indirect(Op_used,"NONE",_,_,_,Offset,_), Offset < 0,
     tls_segment(_,TlsEnd,Align),
     Base = as(@functor_aligned(TlsEnd, max(Align,1)),number),
     Dest = as(Base+Offset,address).
+
+// Local Executable (LE) TLS model, an offset added to the thread pointer,
+//   i.e. mov REG, FS:[0]
+//        add REG, X@TPOFF
+tls_relative_operand(EA,Index,Dest,Type):-
+    (
+        binary_isa("X64"),
+        Type = "TPOFF"
+        ;
+        binary_isa("X86"),
+        Type = "NTPOFF"
+    ),
+    tls_thread_pointer(EA_def,Pointer),
+    reg_def_use.def_used(EA_def,Pointer,EA,_),
+    arch.reg_arithmetic_operation(EA,Pointer,Pointer,1,Offset), Offset < 0,
+    instruction_get_op(EA,Index,Op),
+    op_immediate(Op,Offset,_),
+    tls_segment(_,TlsEnd,Align),
+    Base = as(@functor_aligned(TlsEnd, max(Align,1)),number),
+    Dest = as(Base+Offset,address).
+
+/**
+The instruction at 'EA' combines register 'Reg' with the thread pointer, as
+a TP offset: it addresses FS:[Reg] (GS on x86-32), adds FS:[0] to Reg, or
+adds Reg to a register holding the thread pointer.
+*/
+.decl tls_offset_use(EA:address,Reg:register)
+
+tls_offset_use(EA,Reg):-
+    tls_segment_register(Segment),
+    instruction_get_op(EA,_,Op),
+    op_indirect(Op,Segment,Base,"NONE",_,0,_),
+    reg_map_nullable(Base,Mapped),
+    Reg = as(Mapped,register).
+
+tls_offset_use(EA,Reg):-
+    tls_segment_register(Segment),
+    instruction_get_operation(EA,"ADD"),
+    instruction_get_op(EA,_,Op),
+    op_indirect(Op,Segment,"NONE","NONE",_,0,_),
+    instruction_get_op(EA,_,RegOp),
+    op_regdirect_contains_reg(RegOp,Reg).
+
+tls_offset_use(EA,Reg):-
+    tls_thread_pointer(EA_def,Pointer),
+    reg_def_use.def_used(EA_def,Pointer,EA,_),
+    (
+        arch.reg_reg_arithmetic_operation(EA,_,Pointer,Reg,1,0);
+        arch.reg_reg_arithmetic_operation(EA,_,Reg,Pointer,1,0)
+    ).
+
+/**
+Register 'Reg' as defined at 'EA' holds the thread pointer: it is loaded from
+FS:[0] (GS:[0] on x86-32) or copied from such a register.
+*/
+.decl tls_thread_pointer(EA:address,Reg:register)
+
+tls_thread_pointer(EA,Reg):-
+    tls_segment_register(Segment),
+    instruction_get_operation(EA,"MOV"),
+    instruction_get_op(EA,_,Op),
+    op_indirect(Op,Segment,"NONE","NONE",_,0,_),
+    reg_def_use.def_used(EA,Reg,_,_).
+
+tls_thread_pointer(EA,Reg):-
+    tls_thread_pointer(EA_def,Pointer),
+    reg_def_use.def_used(EA_def,Pointer,EA,_),
+    arch.move_reg_reg(EA,Reg,Pointer).
 
 // TLS Descriptor (TLSDESC) model,
 //   i.e. _TLS_MODULE_BASE_@TLSDESC + _TLS_MODULE_BASE_@TLSCALL + X@DTPOFF

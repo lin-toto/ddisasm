@@ -22,19 +22,25 @@
 //===----------------------------------------------------------------------===//
 #ifndef GTIRB_MODULE_DISASSEMBLER_H_
 #define GTIRB_MODULE_DISASSEMBLER_H_
+#include <map>
 #include <souffle/SouffleInterface.h>
 
 #include <gtirb/gtirb.hpp>
 
 #include "AnalysisPass.h"
 
+using PlainDataWords = std::map<gtirb::Addr, uint64_t>;
 void disassembleModule(gtirb::Context &context, gtirb::Module &module,
-                       souffle::SouffleProgram &Program, bool selfDiagnose);
+                       souffle::SouffleProgram &Program, bool selfDiagnose,
+                       const PlainDataWords &PlainWords);
 void buildLiveRegisters(gtirb::Module &Module, souffle::SouffleProgram &Program);
-void checkAmbiguousDataPointers(AnalysisPassResult &Result, souffle::SouffleProgram &Program,
-                                bool AllowAmbiguousDataPointers);
+PlainDataWords checkAmbiguousDataPointers(AnalysisPassResult &Result,
+                                         souffle::SouffleProgram &Program,
+                                         bool AllowAmbiguousDataPointers);
 void checkRiscvOutsideGuesses(AnalysisPassResult &Result, gtirb::Module &Module,
                             souffle::SouffleProgram &Program);
+void checkRiscvSpilledAuipcEscapes(AnalysisPassResult &Result,
+                                   souffle::SouffleProgram &Program);
 void performSanityChecks(AnalysisPassResult &Result, souffle::SouffleProgram &Program,
                          bool selfDiagnose, bool ignoreErrors);
 

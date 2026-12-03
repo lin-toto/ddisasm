@@ -184,6 +184,10 @@ Convert between input_reg and register with arch.reg_map
 .decl elf_static_relocation_section(Name:symbol)
 .input elf_static_relocation_section
 
+// Present only when the RV64 reader recovered needed entries beyond LIEF's cap.
+.decl riscv_recovered_static_symbols(Count:unsigned)
+.input riscv_recovered_static_symbols
+
 .decl relocation_size(Type:symbol,Size:unsigned)
 
 /**
@@ -219,6 +223,10 @@ ArchInfo auxdata derived ELF metadata
 
 binary_isa(ArchName):-
     arch.arch(ArchName).
+
+// True for either RISC-V program class.  The arch files define it; other
+// architectures leave it empty.
+.decl riscv_isa()
 
 .decl option(Option:symbol)
 .input option
@@ -543,7 +551,24 @@ instruction_has_relocation(EA,EA+Offset):-
         instruction_immediate_offset(EA,_,Offset,_);
         instruction_displacement_offset(EA,_,Offset,_)
     ),
-    relocation(EA+Offset,_,_,_,_,_,_).
+    relocation(EA+Offset,Type,_,_,_,Section,_),
+    !retained_tls_relocation(Type,Section).
+
+/**
+A thread-local relocation of type 'Type' retained by --emit-relocs in section
+'Section' of a linked image. The linker has resolved, and possibly relaxed,
+the field it names, so it describes neither the encoded operand nor its
+symbolic form. Such an operand is recovered from the code pattern, the TLS
+segment and the dynamic relocations, as in an image without retained
+relocations.
+*/
+.decl retained_tls_relocation(Type:symbol,Section:symbol)
+
+retained_tls_relocation(Type,Section):-
+    binary_format("ELF"),
+    !binary_type("REL"),
+    elf_static_relocation_section(Section),
+    tls_operand_attribute(Type,_).
 
 /**
 A linked ELF instruction whose relocation was retained by --emit-relocs.

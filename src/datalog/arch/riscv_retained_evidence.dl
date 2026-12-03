@@ -1,0 +1,61 @@
+// Positive retained-relocation evidence for linked RISC-V executables.
+// Nothing in this file fires on an input with no static relocation tables.
+
+.decl riscv_retained_decoded_transfer(EA:address,Dest:address)
+.output riscv_retained_decoded_transfer
+.decl riscv_retained_transfer_conflict(EA:address)
+.decl riscv_decoded_transfer(EA:address,Dest:address)
+
+.decl riscv_retained_noop_relocation(Type:symbol)
+riscv_retained_noop_relocation("RELAX").
+// Keep every under-cap binary's existing analysis unchanged.
+riscv_retained_noop_relocation("NONE"):- riscv_recovered_static_symbols(_).
+
+riscv_decoded_transfer(EA,as(Target,address)):-
+    instruction_get_operation(EA,Operation),
+    (arch.call(EA,Index); arch.jump(EA), arch.jump_operation_op_index(Operation,Index)),
+    instruction_get_op(EA,Index,Op), op_immediate(Op,Target,_).
+
+riscv_retained_transfer_conflict(EA):-
+    relocation(EA,Type,Name,Addend,Index,Section,_),
+    riscv_control_flow_relocation(Type), elf_static_relocation_section(Section),
+    relocation(EA,OtherType,OtherName,OtherAddend,OtherIndex,_,_),
+    !riscv_retained_noop_relocation(OtherType),
+    (OtherType != Type; OtherName != Name; OtherAddend != Addend; OtherIndex != Index).
+
+riscv_retained_decoded_transfer(EA,Dest):-
+    binary_format("ELF"), binary_type("EXEC"),
+    !elf_has_runtime_text_relocations(),
+    relocation(EA,Type,Name,Addend,Index,Section,"RELA"),
+    elf_static_relocation_section(Section),
+    riscv_control_flow_relocation(Type), riscv_relocation_width(Type,Width),
+    instruction(EA,Width,_,_,_,_,_,_,_,_),
+    defined_symbol(Base,_,_,_,_,_,".symtab",Index,Name),
+    Dest = as(as(Base,number)+Addend,address),
+    riscv_decoded_transfer(EA,Dest),
+    !riscv_retained_transfer_conflict(EA).
+
+// Reachability is independent of interval scheduling: start at metadata code
+// entries, walk decoded fallthrough and direct transfers, and require an
+// actual candidate instruction at each step. No data-pointer guesses seed it.
+.decl riscv_metadata_reachable(EA:address)
+riscv_metadata_reachable(EA):-
+    (entry_point(EA); function_symbol(EA,_)), possible_ea(EA).
+riscv_metadata_reachable(Next):-
+    riscv_metadata_reachable(EA), may_fallthrough(EA,Next), possible_ea(Next).
+riscv_metadata_reachable(Dest):-
+    riscv_metadata_reachable(EA), riscv_decoded_transfer(EA,Dest), possible_ea(Dest).
+
+// Never override a named data object with branch evidence. Other competing
+// intervals remain subject to the existing conflicting-known-block checks.
+.decl riscv_named_data_at(EA:address)
+riscv_named_data_at(EA):-
+    riscv_retained_decoded_transfer(_,EA),
+    defined_symbol(Beg,Size,"OBJECT",_,_,_,_,_,_),
+    EA >= Beg, EA < Beg+Size.
+
+known_block(Dest,"code",End-Dest,"retained decoded RISC-V transfer"):-
+    riscv_retained_decoded_transfer(EA,Dest), riscv_metadata_reachable(EA),
+    !riscv_named_data_at(Dest),
+    block_candidate_boundaries(Dest,"code",Dest,End).
+

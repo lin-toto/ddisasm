@@ -659,3 +659,23 @@ def_used_for_address(EA_def,Reg1,Type):-
     stack_def_use.def_used(EAStore,[RegBaseStore,StackPosStore],EALoad,[RegBaseLoad,StackPosLoad],_),
     arch.store(EAStore,_,_,Reg1,RegBaseStore,"NONE",_,StackPosStore),
     reg_def_use.def_used(EA_def,Reg1,EAStore,_).
+
+// x64 can consume a spilled target directly, without a load to a register:
+//   mov %rax, slot(%rsp); ...; jmp *slot(%rsp)
+// Reuse stack def-use's matching slot and require full pointer-width accesses.
+.decl stack_indirect_jump(EADef:address,Reg:register,EA:address)
+
+stack_indirect_jump(EADef,Reg,EA):-
+    binary_isa("X64"),
+    indirect_jump(EA),
+    instruction_get_operation(EA,Operation),
+    arch.jump_operation_op_index(Operation,Index),
+    stack_def_use.def_used(Store,[StoreBase,StoreOffset],EA,_,Index),
+    arch.store(Store,_,StoreIndex,Reg,StoreBase,"NONE",_,StoreOffset),
+    arch.pointer_size(Size),
+    instruction_memory_access_size(Store,StoreIndex,Size),
+    instruction_memory_access_size(EA,Index,Size),
+    reg_def_use.def_used(EADef,Reg,Store,_).
+
+def_used_for_address(EADef,Reg,"Jump"):-
+    stack_indirect_jump(EADef,Reg,_).

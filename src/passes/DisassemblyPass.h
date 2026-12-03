@@ -29,9 +29,12 @@ class DisassemblyPass : public DatalogAnalysisPass
 {
 public:
     DisassemblyPass(bool SelfDiagnose = false, bool IgnoreErrors = false,
-                    bool NoCfiDirectives = false, bool AllowAmbiguousDataPointers = false)
+                    bool NoCfiDirectives = false, bool AllowAmbiguousDataPointers = false,
+                    bool RelocationCompleteData = false,
+                    const std::vector<std::string>& RiscvJumpTableOptions = {})
         : SelfDiagnose(SelfDiagnose), IgnoreErrors(IgnoreErrors), NoCfiDirectives(NoCfiDirectives),
-          AllowAmbiguousDataPointers(AllowAmbiguousDataPointers)
+          AllowAmbiguousDataPointers(AllowAmbiguousDataPointers),
+          RelocationCompleteData(RelocationCompleteData), RiscvJumpTableOptions(RiscvJumpTableOptions)
     {
     }
 
@@ -76,6 +79,8 @@ private:
     bool IgnoreErrors = false;
     bool NoCfiDirectives = false;
     bool AllowAmbiguousDataPointers = false;
+    bool RelocationCompleteData = false;
+    std::vector<std::string> RiscvJumpTableOptions;
 
     static std::map<Target, Factory>& loaders();
 };

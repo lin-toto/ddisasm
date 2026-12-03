@@ -166,6 +166,9 @@ arch.lra_caller_saved("A5").
 arch.lra_caller_saved("A6").
 arch.lra_caller_saved("A7").
 
+// The liveness table omits X0; all remaining integer columns are in order.
+arch.lra_dwarf_register(Reg,I+1):- arch.lra_register(Reg,I,_).
+
 arch.lra_argument_register(Reg):-
     arch.integer_reg_param(Reg,_).
 

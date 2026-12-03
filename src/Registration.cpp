@@ -59,6 +59,7 @@ void registerAuxDataTypes()
     gtirb::AuxDataContainer::registerAuxDataType<Sccs>();
     gtirb::AuxDataContainer::registerAuxDataType<Relocations>();
     gtirb::AuxDataContainer::registerAuxDataType<ElfStaticRelocationSections>();
+    gtirb::AuxDataContainer::registerAuxDataType<RiscvRecoveredStaticSymbols>();
     gtirb::AuxDataContainer::registerAuxDataType<Encodings>();
     gtirb::AuxDataContainer::registerAuxDataType<SectionProperties>();
     gtirb::AuxDataContainer::registerAuxDataType<SectionIndex>();
@@ -72,6 +73,8 @@ void registerAuxDataTypes()
     gtirb::AuxDataContainer::registerAuxDataType<LiveRegisterSetsHigh>();
     gtirb::AuxDataContainer::registerAuxDataType<LiveRegisterFlagRule>();
     gtirb::AuxDataContainer::registerAuxDataType<RiscvUnresolvedPcrelReferences>();
+    gtirb::AuxDataContainer::registerAuxDataType<RiscvRetainedPcrelAnchors>();
+    gtirb::AuxDataContainer::registerAuxDataType<RiscvDataflowPcrelAnchors>();
     gtirb::AuxDataContainer::registerAuxDataType<PeLoadConfig>();
     gtirb::AuxDataContainer::registerAuxDataType<PeImportedSymbols>();
     gtirb::AuxDataContainer::registerAuxDataType<PeExportedSymbols>();

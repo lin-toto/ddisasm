@@ -35,6 +35,11 @@ riscv_mapping_symbol(Name):-
 avoid_symbols(Name):-
     riscv_mapping_symbol(Name).
 
+riscv_isa():-
+    binary_isa("RISCV64").
+riscv_isa():-
+    binary_isa("RISCV32").
+
 /**
 Instruction width, in bytes, for RISC-V relocations that apply to an
 instruction encoding.
@@ -67,7 +72,88 @@ RISC-V code relocations are recorded at the start of the instruction.
 */
 instruction_has_relocation(EA,EA):-
     relocation(EA,Type,_,_,_,_,_),
-    riscv_relocation_width(Type,_).
+    riscv_relocation_width(Type,_),
+    !riscv_resolved_pcrel_relocation(EA,Type).
+
+// A verified adjacent AUIPC/ADDI pair is already resolved in a linked
+// executable. Neither relocation symbol is the register value: HI names the
+// completed address, while LO names the AUIPC instruction. Keep their printing
+// expressions, but use decoded bytes for value analysis. Other retained fields
+// retain the legacy policy, including outside-section and ambiguous pairs.
+.decl riscv_resolved_pcrel_pair(Hi:address,Lo:address)
+.decl riscv_resolved_pcrel_pair_conflict(Hi:address,Lo:address)
+.decl riscv_resolved_pcrel_pair_candidate(Hi:address,Lo:address)
+.output riscv_resolved_pcrel_pair
+riscv_resolved_pcrel_pair_candidate(Hi,Lo):-
+    binary_format("ELF"), binary_isa("RISCV64"), binary_type("EXEC"),
+    !elf_has_runtime_text_relocations(),
+    riscv_auipc(Hi,Reg,Upper), next(Hi,Lo),
+    instruction_get_operation(Lo,"ADDI"),
+    arch.reg_arithmetic_operation(Lo,_,Reg,1,Low),
+    relocation(Hi,"PCREL_HI20",Name,Addend,Index,Text,"RELA"),
+    elf_static_relocation_section(Text),
+    symbol(Base,_,_,_,_,SectionIndex,".symtab",Index,Name),
+    Target = as(as(Upper,number)+Low,address),
+    Target = as(as(Base,number)+Addend,address),
+    section(Section,Size,Beg,_,SectionIndex), Size > 0,
+    !special_data_section(Section),
+    Target >= Beg, Target < Beg+Size,
+    relocation(Lo,"PCREL_LO12_I",Anchor,0,AnchorIndex,Text,"RELA"),
+    symbol(Hi,_,_,_,_,_,".symtab",AnchorIndex,Anchor).
+
+riscv_resolved_pcrel_pair_conflict(Hi,Lo):-
+    riscv_resolved_pcrel_pair_candidate(Hi,Lo),
+    (entry_point(Lo); function_symbol(Lo,_); riscv_decoded_transfer(_,Lo)).
+riscv_resolved_pcrel_pair_conflict(Hi,Lo):-
+    riscv_resolved_pcrel_pair_candidate(Hi,Lo),
+    (EA = Hi; EA = Lo),
+    relocation(EA,Type,Name,Addend,Index,_,_),
+    !riscv_retained_noop_relocation(Type),
+    relocation(EA,Type2,Name2,Addend2,Index2,_,_),
+    !riscv_retained_noop_relocation(Type2),
+    (Type != Type2; Name != Name2; Addend != Addend2; Index != Index2).
+
+riscv_resolved_pcrel_pair(Hi,Lo):-
+    riscv_resolved_pcrel_pair_candidate(Hi,Lo),
+    !riscv_resolved_pcrel_pair_conflict(Hi,Lo).
+
+.decl riscv_resolved_pcrel_relocation(EA:address,Type:symbol)
+riscv_resolved_pcrel_relocation(Hi,"PCREL_HI20"):-
+    riscv_resolved_pcrel_pair(Hi,_).
+riscv_resolved_pcrel_relocation(Lo,"PCREL_LO12_I"):-
+    riscv_resolved_pcrel_pair(_,Lo).
+
+// A relative table may spill its base, making register-based recovery miss
+// its entries. Retained ADD32/SUB32 pairs prove the difference independently.
+// Require exactly this pair and agreement with the linked bytes; resolve both
+// original symbol-table indices so duplicated local names keep their identity.
+.decl riscv_retained_data_difference(EA:address,NameA:symbol,BaseA:address,
+                                     NameB:symbol,BaseB:address,Offset:number)
+riscv_retained_data_difference(EA,NameA,BaseA,NameB,BaseB,Offset):-
+    binary_format("ELF"), !binary_type("REL"),
+    relocation(EA,"ADD32",NameA,AddendA,IndexA,Section,"RELA"),
+    relocation(EA,"SUB32",NameB,AddendB,IndexB,Section,"RELA"),
+    elf_static_relocation_section(Section), !exception_section(Section),
+    loaded_section(Beg,End,Section), data_segment(Beg,End),
+    EA >= Beg, EA+4 <= End,
+    Count = count : { relocation(EA,_,_,_,_,_,_) }, Count = 2,
+    symbol(BaseA,_,_,_,_,SectionA,".symtab",IndexA,NameA),
+    symbol(BaseB,_,_,_,_,SectionB,".symtab",IndexB,NameB),
+    SectionA > 0, SectionA < 0xff00, SectionB > 0, SectionB < 0xff00,
+    NameA != "", NameB != "",
+    !riscv_mapping_symbol(NameA), !riscv_mapping_symbol(NameB),
+    Offset = AddendA-AddendB,
+    data_word(EA,4,Word),
+    (Word band 0xffffffff) = ((as(BaseA,number)-as(BaseB,number)+Offset) band 0xffffffff).
+
+// Datalog represents Symbol2-Symbol1; GTIRB's constructor reverses that order.
+symbol_minus_symbol_from_relocation(EA,4,NameB,NameA,1,Offset),
+symbolic_expr_symbol_address(EA,1,NameB,BaseB),
+symbolic_expr_symbol_address(EA,2,NameA,BaseA):-
+    riscv_retained_data_difference(EA,NameA,BaseA,NameB,BaseB,Offset).
+
+data_object_boundary(EA):-
+    riscv_retained_data_difference(EA,_,_,_,_,_).
 
 /**
 Recover relocated control-flow targets.  The generic ELF rule assumes the
@@ -83,6 +169,17 @@ riscv_control_flow_relocation("RVC_BRANCH").
 riscv_control_flow_relocation("RVC_JUMP").
 
 .decl riscv_relocation_target(EA:address,Dest:address)
+
+// Preserve exact original symbol-table addresses for the C++ proof producer.
+// The input symbol relation is otherwise discarded in normal (non-debug) runs.
+.decl riscv_retained_pcrel_symbol(Index:unsigned,Base:address)
+.output riscv_retained_pcrel_symbol
+riscv_retained_pcrel_symbol(Index,Base):-
+    relocation(_,Type,Name,_,Index,Section,"RELA"),
+    (Type = "PCREL_LO12_I"; Type = "PCREL_LO12_S"),
+    elf_static_relocation_section(Section),
+    symbol(Base,_,_,_,_,SectionIndex,".symtab",Index,Name),
+    SectionIndex != 0.
 
 riscv_relocation_target(EA,Dest):-
     relocation(EA,Type,Symbol,Addend,SymbolIndex,_,_),
@@ -139,8 +236,12 @@ the final indirect JALR:
     jalr  ..., reg
 */
 .decl riscv_plt_got_entry(EA:address,GotEntry:address)
+.decl riscv_plt_got_sequence(Stub:address,Load:address,Jump:address,GotEntry:address)
 
 riscv_plt_got_entry(EAJump,GotEntry):-
+    riscv_plt_got_sequence(_,_,EAJump,GotEntry).
+
+riscv_plt_got_sequence(EAAuipc,EALoad,EAJump,GotEntry):-
     plt_section(SecName),
     loaded_section(Beg,End,SecName),
     EAAuipc >= Beg,
@@ -235,19 +336,33 @@ riscv_lui(EA,Reg,as(SignedUpper bshl 12,address)):-
 riscv_auipc_ambiguous_use(EAHi,Reg,EALo):-
     riscv_auipc(EAHi,Reg,_),
     reg_def_use.def_used(EAHi,Reg,EALo,_),
-    reg_def_use.def_used(Other,Reg,EALo,_),
-    Other != EAHi.
+    riscv_bad_reg_def(EAHi,Reg,EALo).
+
+// The unwinder defines A1 with an exception selector at an LSDA landing
+// pad. A leading ADDIW/C.ADDIW rd,rd,0 narrows that selector; it is not a
+// PC-relative low half of an AUIPC returned by the throwing callee. Keep
+// retained low relocations and all ordinary/narrowing raw-HI checks intact.
+.decl riscv_unwind_selector_use(EA:address,Reg:register)
+riscv_unwind_selector_use(EA,"A1"):-
+    binary_isa("RISCV64"),
+    lsda_callsite_addresses(_,_,EA),
+    instruction_get_operation(EA,Operation),
+    (Operation = "ADDIW"; Operation = "C.ADDIW"),
+    arch.reg_arithmetic_operation(EA,"A1","A1",1,0),
+    !relocation(EA,"PCREL_LO12_I",_,_,_,_,_).
 
 riscv_auipc_split_use(EAHi,Reg,EALo):-
     riscv_auipc(EAHi,Reg,_),
-    next(EAHi,EALo).
+    next(EAHi,EALo),
+    !riscv_unwind_selector_use(EALo,Reg).
 
 // Discover scheduled and cross-block consumers through reaching definitions,
 // as in AArch64 split-load symbolization. Ambiguity filtering belongs to final
 // emission, not this relation used by recursive value/jump-table analysis.
 riscv_auipc_split_use(EAHi,Reg,EALo):-
     riscv_auipc(EAHi,Reg,_),
-    reg_def_use.def_used(EAHi,Reg,EALo,_).
+    reg_def_use.def_used(EAHi,Reg,EALo,_),
+    !riscv_unwind_selector_use(EALo,Reg).
 
 riscv_ambiguous_split_hi(EAHi):-
     riscv_split_load(EAHi,EALo,_,_),
@@ -275,8 +390,12 @@ riscv_unresolved_pcrel_reference(EAHi,EALo,Reason):-
         !symbolic_expr(EALo,_,_,_), !symbol_minus_symbol(EALo,_,_,_,_,_)
     ),
     (
+        riscv_spilled_auipc_ambiguous_use(EAHi,_,EALo), Reason = "multiple reaching stack definitions"
+        ;
+        !riscv_spilled_auipc_ambiguous_use(EAHi,_,EALo),
         riscv_auipc_ambiguous_use(EAHi,_,_), Reason = "multiple reaching definitions"
         ;
+        !riscv_spilled_auipc_ambiguous_use(EAHi,_,EALo),
         !riscv_auipc_ambiguous_use(EAHi,_,_), Reason = "multiple completed addresses"
     ).
 
@@ -368,6 +487,259 @@ riscv_split_load(EAHi,EALo,IndexLo,Dest):-
         Dest <= End
     ).
 
+/**
+An AUIPC page value can leave the register file before its low half is used.
+The common RISC-V spelling is a stack spill followed by a reload:
+
+    auipc rd, %pcrel_hi(sym)
+    sd    rd, off(sp)
+    ...
+    ld    rd, off(sp)
+    lw    rt, lo(rd)
+
+The generic register def-use chain stops at the store: the low's base register
+is defined by the reload, not by the AUIPC. Recover the same split pair through
+stack_def_use, but only when the slot has exactly one reaching definition, the
+stored value is the AUIPC's page on every modelled path, and neither the slot
+nor the reloaded register is redefined before the low. A register copy of the
+reloaded value (mv/addi rd,rs,0, including callee-saved copies across calls) is
+followed with the same def-use guard. Anything else keeps the existing numeric
+operand and its warning or refusal.
+*/
+.decl riscv_upper_value(EAHi:address, Reg:register, EADef:address)
+
+riscv_upper_value(EAHi,Reg,EAHi):-
+    riscv_auipc(EAHi,Reg,_).
+
+// A value that reaches a use through a reload of an AUIPC spill slot is also
+// the AUIPC's value (recursive through copies and further spills).  A slot
+// whose other reaching stores are not the same AUIPC is rejected by the
+// low-level ambiguity checks; see riscv_spilled_other_def.
+.decl riscv_benign_reload(EAHi:address, EARead:address, Reg:register)
+riscv_benign_reload(EAHi,EARead,Reg):-
+    arch.memory_access("LOAD",EARead,_,_,Reg,Base,"NONE",_,LoadPos),
+    riscv_auipc_spill(EAHi,EAStore,StoreVar,_),
+    (
+        stack_def_use.def_used(EAStore,StoreVar,EARead,_,_)
+        ;
+        (
+            arch.stack_pointer(Base);
+            arch.frame_pointer(Base)
+        ),
+        StoreVar = [_,StorePos],
+        StorePos = LoadPos,
+        riscv_spill_function(EAHi,EAStore,Beg,End,_),
+        EARead >= Beg,
+        EARead < End
+    ).
+
+// A reaching register definition that is not provably the same AUIPC value.
+.decl riscv_bad_reg_def(EAHi:address, Reg:register, EALo:address)
+riscv_bad_reg_def(EAHi,Reg,EALo):-
+    reg_def_use.def_used(EAHi,Reg,EALo,_),
+    reg_def_use.def_used(Other,Reg,EALo,_),
+    Other != EAHi,
+    !riscv_upper_value(EAHi,Reg,Other),
+    !riscv_benign_reload(EAHi,Other,Reg).
+
+riscv_upper_value(EAHi,Reg,EADef):-
+    riscv_benign_reload(EAHi,EADef,Reg).
+
+riscv_upper_value(EAHi,Dst,EACopy):-
+    riscv_upper_value(EAHi,Src,EADef),
+    reg_def_use.def_used(EADef,Src,EACopy,_),
+    (
+        arch.move_reg_reg(EACopy,Dst,Src),
+        instruction_get_operation(EACopy,Operation),
+        (Operation = "MV"; Operation = "C.MV")
+        ;
+        arch.reg_arithmetic_operation(EACopy,Dst,Src,1,0),
+        instruction_get_operation(EACopy,Operation),
+        (Operation = "ADDI"; Operation = "C.ADDI")
+    ),
+    Dst != "ZERO",
+    EACopy > EADef.
+
+.decl riscv_auipc_spill(EAHi:address, EAStore:address, StoreVar:stack_var,
+                        UpperReg:register)
+
+riscv_auipc_spill(EAHi,EAStore,[StoreBase,StorePos],Reg):-
+    riscv_upper_value(EAHi,Reg,EADef),
+    arch.memory_access("STORE",EAStore,StoreIndex,_,Reg,StoreBase,"NONE",_,StorePos),
+    reg_def_use.def_used(EADef,Reg,EAStore,StoreIndex),
+    (
+        arch.stack_pointer(StoreBase);
+        arch.frame_pointer(StoreBase)
+    ).
+
+// A register value at Def holds a copy of the reloaded stack value.
+.decl riscv_reload_value(EARead:address, LoadReg:register, Reg:register, Def:address)
+
+// Only reloads that are linked to an AUIPC spill start the copy closure; this
+// keeps the relation small on spill-heavy libraries.
+.decl riscv_spilled_reload(EARead:address, Reg:register)
+riscv_spilled_reload(EARead,Reg):-
+    riscv_auipc_spill(EAHi,EAStore,StoreVar,_),
+    arch.memory_access("LOAD",EARead,_,_,Reg,Base,"NONE",_,LoadPos),
+    (
+        stack_def_use.def_used(EAStore,StoreVar,EARead,_,_)
+        ;
+        (
+            arch.stack_pointer(Base);
+            arch.frame_pointer(Base)
+        ),
+        StoreVar = [_,StorePos],
+        StorePos = LoadPos,
+        riscv_spill_function(EAHi,EAStore,Beg,End,_),
+        EARead >= Beg,
+        EARead < End
+    ).
+
+riscv_reload_value(EARead,LoadReg,LoadReg,EARead):-
+    riscv_spilled_reload(EARead,LoadReg).
+
+riscv_reload_value(EARead,LoadReg,Dst,EACopy):-
+    riscv_reload_value(EARead,LoadReg,Src,EADef),
+    reg_def_use.def_used(EADef,Src,EACopy,_),
+    (
+        arch.move_reg_reg(EACopy,Dst,Src),
+        instruction_get_operation(EACopy,Operation),
+        (Operation = "MV"; Operation = "C.MV")
+        ;
+        arch.reg_arithmetic_operation(EACopy,Dst,Src,1,0),
+        instruction_get_operation(EACopy,Operation),
+        (Operation = "ADDI"; Operation = "C.ADDI")
+    ),
+    Dst != "ZERO",
+    EACopy > EADef.
+
+// The spill and the reload must lie in one function. The FDE extent is the
+// strongest function boundary available to the symbolizer; a function without
+// unwind information keeps the numeric operand.
+.decl riscv_spill_function(EAHi:address,EAStore:address,Beg:address,End:address,
+                           StoreVar:stack_var)
+riscv_spill_function(EAHi,EAStore,Beg,End,StoreVar):-
+    riscv_auipc_spill(EAHi,EAStore,StoreVar,_),
+    fde_addresses(Beg,End),
+    EAHi >= Beg, EAHi < End,
+    EAStore >= Beg, EAStore < End.
+
+.decl riscv_spilled_split_candidate(EAHi:address,EALo:address,IndexLo:operand_index,
+                                    Dest:address,EAStore:address,EARead:address,
+                                    Slot:stack_var)
+
+riscv_spilled_split_candidate(EAHi,EALo,IndexLo,Dest,EAStore,EARead,LoadVar):-
+    riscv_spill_function(EAHi,EAStore,Beg,End,StoreVar),
+    arch.memory_access("LOAD",EARead,_,_,LoadReg,LoadBase,"NONE",_,LoadPos),
+    LoadVar = [LoadBase,LoadPos],
+    LoadReg != "ZERO",
+    EARead >= Beg, EARead < End,
+    StoreVar = [_StoreBase,StorePos],
+    (
+        stack_def_use.def_used(EAStore,StoreVar,EARead,LoadVar,_)
+        ;
+        StorePos = LoadPos
+    ),
+    riscv_reload_value(EARead,LoadReg,LowReg,LowDef),
+    (
+        arch.memory_access("LOAD",EALo,IndexLo,_,_,LowReg,"NONE",_,Offset)
+        ;
+        arch.memory_access("STORE",EALo,_,IndexLo,_,LowReg,"NONE",_,Offset)
+    ),
+    reg_def_use.def_used(LowDef,LowReg,EALo,_),
+    riscv_auipc(EAHi,_,Base),
+    Dest = as(as(Base,number)+Offset,address).
+
+.decl riscv_spilled_split_load(EAHi:address,EALo:address,IndexLo:operand_index,
+                               Dest:address,EAStore:address,EARead:address,Slot:stack_var)
+
+riscv_spilled_split_load(EAHi,EALo,IndexLo,Dest,EAStore,EARead,Slot):-
+    riscv_spilled_split_candidate(EAHi,EALo,IndexLo,Dest,EAStore,EARead,Slot),
+    (
+        code(Dest)
+        ;
+        data_segment(Beg,End), Dest >= Beg, Dest <= End
+        ;
+        symbol(Dest,_,_,_,_,_,_,_,_), Dest != 0
+        ;
+        bss_section_limits(Beg,End), Dest >= Beg, Dest <= End
+    ).
+
+riscv_split_load(EAHi,EALo,IndexLo,Dest):-
+    riscv_spilled_split_load(EAHi,EALo,IndexLo,Dest,_,_,_).
+
+// Anchor list exported to the printer: every AUIPC that carries an emitted
+// split pair.  The printer may accept a base register that differs from the
+// AUIPC destination only for these DDisasm-produced anchors.
+.decl riscv_spilled_pcrel_anchor(EAHi:address)
+.output riscv_spilled_pcrel_anchor
+riscv_spilled_pcrel_anchor(EAHi):-
+    riscv_split_load(EAHi,_,_,_).
+
+// Another store can reach the reload, or the last definition inside the
+// reload's block is conditional. The upper is not proven on every path.
+.decl riscv_spilled_other_def(EAHi:address,EAStore:address,EARead:address)
+
+riscv_spilled_other_def(EAHi,EAStore,EARead):-
+    riscv_spill_function(EAHi,EAStore,Beg,End,_),
+    arch.memory_access("LOAD",EARead,_,_,_,LoadBase,"NONE",_,LoadPos),
+    EARead >= Beg, EARead < End,
+    stack_def_use.def_used(Other,_,EARead,[LoadBase,LoadPos],_),
+    Other != EAStore,
+    Other > EAStore,
+    Other >= Beg, Other < End,
+    code(Other),
+    !riscv_auipc_spill(EAHi,Other,_,_).
+
+.decl riscv_spilled_auipc_ambiguous_use(EAHi:address,EAStore:address,EALo:address)
+.output riscv_spilled_auipc_ambiguous_use
+
+riscv_spilled_auipc_ambiguous_use(EAHi,EAStore,EALo):-
+    riscv_spilled_split_candidate(EAHi,EALo,_,_,EAStore,EARead,_),
+    riscv_spilled_other_def(EAHi,EAStore,EARead).
+
+riscv_spilled_auipc_ambiguous_use(EAHi,EAStore,EALo):-
+    riscv_spilled_split_candidate(EAHi,EALo,_,_,EAStore,EARead,[LoadBase,LoadPos]),
+    stack_def_use.ambiguous_block_last_def(EARead,[LoadBase,LoadPos]).
+
+// The low's base may have several reaching register definitions (a reload on
+// one path, a copy of the AUIPC on another).  Every one must be the same AUIPC
+// value; anything else is a genuine conflict.
+riscv_spilled_auipc_ambiguous_use(EAHi,EAStore,EALo):-
+    riscv_spilled_split_candidate(EAHi,EALo,IndexLo,_,EAStore,_,_),
+    (
+        arch.memory_access("LOAD",EALo,IndexLo,_,_,LowReg,"NONE",_,_)
+        ;
+        arch.memory_access("STORE",EALo,_,IndexLo,_,LowReg,"NONE",_,_)
+    ),
+    reg_def_use.def_used(Other,LowReg,EALo,_),
+    !riscv_upper_value(EAHi,LowReg,Other),
+    !riscv_benign_reload(EAHi,Other,LowReg).
+
+riscv_ambiguous_split_hi(EAHi):-
+    riscv_split_load(EAHi,EALo,_,_),
+    riscv_spilled_auipc_ambiguous_use(EAHi,_,EALo).
+
+// Fail-safe: a spilled AUIPC still reaches a data access but neither endpoint
+// carries a symbolic expression. This must refuse the lift (checked in C++),
+// never fall back to numeric operands.
+.decl riscv_spilled_auipc_escape(EAHi:address,EALo:address,Reason:symbol)
+.output riscv_spilled_auipc_escape
+
+// A pair that is already diagnosed as ambiguous keeps the existing warning and
+// numeric operand; this hard check only catches a proven (unique) spill pair
+// that the symbolizer still left numeric.
+riscv_spilled_auipc_escape(EAHi,EALo,Reason):-
+    riscv_spilled_split_candidate(EAHi,EALo,_,_,_,_,_),
+    !riscv_spilled_auipc_ambiguous_use(EAHi,_,EALo),
+    !riscv_ambiguous_split_hi(EAHi),
+    (
+        !symbolic_expr(EAHi,_,_,_), !symbol_minus_symbol(EAHi,_,_,_,_,_)
+        ;
+        !symbolic_expr(EALo,_,_,_), !symbol_minus_symbol(EALo,_,_,_,_,_)
+    ),
+    Reason = "spilled AUIPC pair remained numeric".
+
 .decl riscv_absolute_split_load(EAHi:address,EALo:address,IndexLo:operand_index,Dest:address)
 
 .decl riscv_symbolic_absolute_split_load(EAHi:address,EALo:address,IndexLo:operand_index,Dest:address)
@@ -443,6 +815,8 @@ riscv_absolute_split_load(EAHi,EALo,IndexLo,Dest):-
 // or scalar-logic use) can still override an exact-symbol coincidence.
 riscv_symbolic_absolute_split_load(EAHi,EALo,IndexLo,Dest):-
     riscv_absolute_split_load(EAHi,EALo,IndexLo,Dest),
+    !elf_absolute_operand_without_relocation(EAHi,1),
+    !elf_absolute_operand_without_relocation(EALo,IndexLo),
     symbolic_operand(EAHi,1,Dest,_),
     (
         !code(Dest)
@@ -621,6 +995,11 @@ riscv_local_got_reference(GotEntry,Target):-
     !tls_descriptor(GotEntry,_),
     symbol(Target,_,_,_,_,_,_,_,_).
 
+// An Initial-Exec GOT slot of one of this executable's own variables holds a
+// constant TP offset and no relocation; the loaded value is added to tp.
+riscv_local_got_reference(GotEntry,Dest):-
+    riscv_tls_initial_exec_slot(_,_,GotEntry,Dest).
+
 .decl riscv_split_load_got(EAHi:address,EALo:address,IndexLo:operand_index)
 
 riscv_split_load_got(EAHi,EALo,IndexLo):-
@@ -693,11 +1072,29 @@ split_load_operand(EAHi,1,Dest):-
 split_load_operand(EALo,IndexLo,Dest):-
     riscv_split_load(_,EALo,IndexLo,Dest).
 
+// RV64 absolute HI/LO fields occupy the instruction start. Identify uncovered
+// fields from decoded operands, independently of recursive split-load analysis.
+// Only the absolute-pair rules and shared generic EXEC rule consult this gate;
+// PC-relative, GOT, GP and TLS inference keep their existing rules. Inputs
+// without retained relocations also keep their existing inference.
+elf_absolute_operand_without_relocation(EA,Index):-
+    binary_format("ELF"), binary_isa("RISCV64"), binary_type("EXEC"),
+    elf_static_relocation_section(_),
+    (
+        instruction_immediate_offset(EA,Index,_,_);
+        instruction_displacement_offset(EA,Index,_,_);
+        // ADDI's zero-immediate alias has no decoded immediate operand.
+        instruction(EA,4,_,"MV",_,_,0,0,_,_), Index = 1
+    ),
+    !relocation(EA,_,_,_,_,_,_).
+
 split_load_operand(EAHi,1,Dest):-
-    riscv_absolute_split_load(EAHi,_,_,Dest).
+    riscv_absolute_split_load(EAHi,_,_,Dest),
+    !elf_absolute_operand_without_relocation(EAHi,1).
 
 split_load_operand(EALo,IndexLo,Dest):-
-    riscv_absolute_split_load(_,EALo,IndexLo,Dest).
+    riscv_absolute_split_load(_,EALo,IndexLo,Dest),
+    !elf_absolute_operand_without_relocation(EALo,IndexLo).
 
 .decl riscv_pcrel_plt_call(EAHi:address,EALo:address,Symbol:symbol)
 
@@ -718,6 +1115,13 @@ riscv_pcrel_anchor_symbol(EAHi,SymbolName):-
 
 inferred_symbol(EAHi,SymbolName,"LOCAL","DEFAULT","NONE","Beg"):-
     riscv_pcrel_anchor_symbol(EAHi,SymbolName).
+
+// A marker symbol the printer can use to recognise a pair whose LO base was
+// proven through the stack spill (the base register may differ from the AUIPC
+// destination).  Its address is the AUIPC address.
+inferred_symbol(EAHi,SymbolName,"LOCAL","DEFAULT","NONE","Beg"):-
+    riscv_spilled_split_load(EAHi,_,_,_,_,_,_),
+    SymbolName = cat(".L_riscv_spill_",@to_string_hex(EAHi)).
 
 custom_symbolic_expr_operand(EAHi,1):-
     riscv_split_load(EAHi,_,_,_).
@@ -784,6 +1188,35 @@ block_must_not_merge(EAHi):-
     riscv_pcrel_control_transfer(EAHi,_,_,_).
 
 .decl riscv_split_load_section_end(EAHi:address,EALo:address,Dest:address)
+
+// Retained section ownership wins over the address range containing a biased
+// GCC anchor. A .rodata end/anchor can numerically overlap unwind sections,
+// which printers regenerate rather than preserve at their original address.
+// Use only decoded instructions and ELF input facts here, not symbolization
+// or reaching-definition results (which would create a negation cycle).
+.decl riscv_rodata_end_anchor(Hi:address,Target:address,End:address)
+.output riscv_rodata_end_anchor
+riscv_rodata_end_anchor(Hi,Target,End):-
+    binary_format("ELF"), binary_type("EXEC"),
+    riscv_auipc(Hi,Reg,Upper), next(Hi,Lo),
+    instruction_get_operation(Lo,"ADDI"),
+    arch.reg_arithmetic_operation(Lo,_,Reg,1,Low),
+    relocation(Hi,"PCREL_HI20",Name,Addend,Index,Text,"RELA"),
+    elf_static_relocation_section(Text),
+    symbol(Base,_,_,_,_,SectionIndex,".symtab",Index,Name),
+    section(".rodata",Size,Beg,_,SectionIndex), Size > 0,
+    End = Beg+Size,
+    Target = as(as(Upper,number)+Low,address),
+    Target = as(as(Base,number)+Addend,address), Target >= End,
+    loaded_section(EhBeg,EhEnd,Eh), exception_section(Eh),
+    Target >= EhBeg, Target < EhEnd,
+    relocation(Lo,"PCREL_LO12_I",Anchor,0,AnchorIndex,Text,"RELA"),
+    symbol(Hi,_,_,_,_,_,".symtab",AnchorIndex,Anchor).
+
+moved_label(Hi,1,Target,End):-
+    riscv_rodata_end_anchor(Hi,Target,End), Target != End.
+boundary_sym_expr(Hi,End,"retained rodata end/biased anchor"):-
+    riscv_rodata_end_anchor(Hi,_,End).
 
 .decl riscv_address_materialization_pair(EAHi:address,EALo:address,Dest:address)
 
@@ -1246,7 +1679,7 @@ symbolic_expr_symbol_address(EAHi+InstrOffset,1,Symbol,Target):-
 symbolic_expr(EAHi+InstrOffset,Size,SymbolName,Offset),
 symbolic_expr_symbol_address(EAHi+InstrOffset,1,SymbolName,FinalDest):-
     riscv_split_load(EAHi,EALo,_,Dest),
-    !riscv_ambiguous_split_hi(EAHi),
+    riscv_emittable_split_pair(EAHi,EALo),
     !riscv_split_load_got(EAHi,EALo,_),
     !riscv_outside_section_candidate(EAHi,EALo,_,_,_),
     instruction_immediate_offset(EAHi,1,InstrOffset,Size),
@@ -1299,7 +1732,7 @@ symbolic_expr_symbol_address(EAHi+InstrOffset,1,SymbolName,FinalDest):-
 symbolic_expr(EALo+InstrOffset,Size,SymbolName,0),
 symbolic_expr_symbol_address(EALo+InstrOffset,1,SymbolName,EAHi):-
     riscv_split_load(EAHi,EALo,IndexLo,_),
-    !riscv_ambiguous_split_hi(EAHi),
+    riscv_emittable_split_pair(EAHi,EALo),
     !riscv_outside_section_candidate(EAHi,EALo,_,_,_),
     (
         instruction_immediate_offset(EALo,IndexLo,InstrOffset,Size);
@@ -1314,7 +1747,7 @@ symbolic_expr_symbol_address(EALo+InstrOffset,1,SymbolName,EAHi):-
 symbolic_expr(EALo,4,SymbolName,0),
 symbolic_expr_symbol_address(EALo,1,SymbolName,EAHi):-
     riscv_split_load_zero_addi_alias(EAHi,EALo,_),
-    !riscv_ambiguous_split_hi(EAHi),
+    riscv_emittable_split_pair(EAHi,EALo),
     !symbolic_expr_from_relocation(EALo,_,_,_,_),
     !symbol_minus_symbol_from_relocation(EALo,_,_,_,_,_),
     !symbol_minus_symbol(EALo,_,_,_,_,_),
@@ -1435,6 +1868,100 @@ target-table instead of preserving stale raw bytes.
 .decl riscv_relative_jump_table_base(EAJump:address,TableStart:address)
 .decl riscv_scale_index_by_4(EA:address,Reg:register)
 
+/**
+The full table address (the split-load LO) may be spilled to a stack slot and
+reloaded before the dispatch.  Accept only a reload whose slot has exactly one
+reaching store (the spill of that address) and no conditional last definition,
+the same rule used for the spilled-AUIPC pairs.
+*/
+.decl riscv_jt_spill_load(EAStore:address,EARead:address,LoadVar:stack_var,Reg:register)
+
+// A store of the slot is only a candidate if no other store to the same
+// stack offset intervenes before the reload.  This is a syntactic check on
+// base relations; it keeps the seed out of the recursive use-def SCC.
+.decl riscv_jt_store_between(EAStore:address,EARead:address,StorePos:number)
+
+riscv_jt_store_between(EAStore,EARead,StorePos):-
+    arch.memory_access("STORE",EAStore,_,_,_,StoreBase2,"NONE",_,StorePos),
+    (
+        arch.stack_pointer(StoreBase2);
+        arch.frame_pointer(StoreBase2)
+    ),
+    arch.memory_access("LOAD",EARead,_,_,_,LoadBase2,"NONE",_,StorePos),
+    (
+        arch.stack_pointer(LoadBase2);
+        arch.frame_pointer(LoadBase2)
+    ),
+    arch.memory_access("STORE",Other,_,_,_,OtherBase,"NONE",_,StorePos),
+    (
+        arch.stack_pointer(OtherBase);
+        arch.frame_pointer(OtherBase)
+    ),
+    Other > EAStore,
+    Other < EARead,
+    fde_addresses(Beg,End),
+    EAStore >= Beg, EAStore < End,
+    Other >= Beg, Other < End,
+    EARead >= Beg, EARead < End.
+
+riscv_jt_spill_load(EAStore,EARead,LoadVar,Reg):-
+    arch.memory_access("STORE",EAStore,_,_,_,StoreBase,"NONE",_,StorePos),
+    (
+        arch.stack_pointer(StoreBase);
+        arch.frame_pointer(StoreBase)
+    ),
+    arch.memory_access("LOAD",EARead,_,_,Reg,LoadBase,"NONE",_,LoadPos),
+    (
+        arch.stack_pointer(LoadBase);
+        arch.frame_pointer(LoadBase)
+    ),
+    StoreVar = [StoreBase,StorePos],
+    LoadVar = [LoadBase,LoadPos],
+    StorePos = LoadPos,
+    // The store is the last definition of the slot in its own block and no
+    // other store to the offset lies between the store and the reload.  This
+    // is the same single-store/no-intervening-redefinition rule as phase 3,
+    // expressed without stack_def_use.def_used so it is evaluated once.
+    code_in_block(EAStore,StoreBlock),
+    stack_def_use.last_def_in_block(StoreBlock,EAStore,StoreVar),
+    EAStore < EARead,
+    fde_addresses(Beg,End),
+    EAStore >= Beg, EAStore < End,
+    EARead >= Beg, EARead < End,
+    !riscv_jt_store_between(EAStore,EARead,StorePos).
+
+/**
+A def-use edge from the split-load LO to a dispatch add, following a spill and
+the full-width copies that the phase-3 pair machinery also follows.
+*/
+.decl riscv_split_base_use(EALo:address,Reg:register,EAUse:address)
+
+riscv_split_base_use(EALo,Reg,EAUse):-
+    reg_def_use.def_used(EALo,Reg,EAUse,_).
+
+riscv_split_base_use(EALo,Reg,EAUse):-
+    riscv_split_load(_,EALo,_,_),
+    reg_def_use.def_used(EALo,SrcReg,EAStore,_),
+    arch.memory_access("STORE",EAStore,_,_,SrcReg,StoreBase,"NONE",_,StorePos),
+    (
+        arch.stack_pointer(StoreBase);
+        arch.frame_pointer(StoreBase)
+    ),
+    riscv_jt_spill_load(EAStore,EARead,_,Reg),
+    reg_def_use.def_used(EARead,Reg,EAUse,_).
+
+riscv_split_base_use(EALo,Reg,EAUse):-
+    riscv_split_base_use(EALo,Reg0,EADef),
+    reg_def_use.def_used(EADef,Reg0,EACopy,_),
+    (
+        arch.move_reg_reg(EACopy,Reg,Reg0)
+        ;
+        instruction_get_operation(EACopy,"ADDI"),
+        arch.reg_arithmetic_operation(EACopy,Reg,Reg0,1,0)
+    ),
+    Reg != "ZERO",
+    reg_def_use.def_used(EACopy,Reg,EAUse,_).
+
 // Keep the indexed address's definition when register allocation copies it
 // before the load. Only full-width MV/C.MV or ADDI with zero preserves this
 // address; narrowing operations and loads are not copy edges. Each edge
@@ -1446,7 +1973,7 @@ target-table instead of preserving stale raw bytes.
 
 riscv_jump_table_address_def(EAAddr,RegAddr,EAAddr,RegAddr):-
     riscv_split_load(_,EABase,_,_),
-    reg_def_use.def_used(EABase,RegBase,EAAddr,_),
+    riscv_split_base_use(EABase,RegBase,EAAddr),
     arch.reg_reg_arithmetic_operation(EAAddr,RegAddr,RegIndex,RegBase,1,0),
     RegBase != RegIndex.
 
@@ -1496,7 +2023,7 @@ riscv_relative_jump_table_access(EAJump,TableStart,EALoad,RegIndexScaled):-
     reg_def_use.def_used(EAScale,RegIndexScaled,EAAddr,_),
     arch.reg_reg_arithmetic_operation(EAAddr,RegAddr,RegIndexScaled,RegBase,1,0),
     RegBase != RegIndexScaled,
-    reg_def_use.def_used(EABase,RegBase,EAAddr,_),
+    riscv_split_base_use(EABase,RegBase,EAAddr),
     riscv_jump_table_address_use(EAAddr,RegAddr,EALoad,LoadAddrReg),
     arch.memory_access("LOAD",EALoad,_,_,RegTarget,LoadAddrReg,"NONE",1,0),
     (
@@ -1506,7 +2033,7 @@ riscv_relative_jump_table_access(EAJump,TableStart,EALoad,RegIndexScaled):-
     data_access(EALoad,_,_,LoadAddrReg,"NONE",1,0,4),
     reg_def_use.def_used(EALoad,RegTarget,EAAdd,_),
     arch.reg_reg_arithmetic_operation(EAAdd,RegJump,RegTarget,RegBase,1,0),
-    reg_def_use.def_used(EABase,RegBase,EAAdd,_),
+    riscv_split_base_use(EABase,RegBase,EAAdd),
     reg_def_use.def_used(EAAdd,RegJump,EAJump,_),
     reg_jump(EAJump,RegJump),
     code(EAJump).
@@ -1540,7 +2067,7 @@ riscv_relative_jump_table_access(EAJump,TableStart,EALoad,RegIndex):-
     riscv_split_load(_,EABase,_,TableStart),
     arch.reg_reg_arithmetic_operation(EAAddr,RegAddr,RegIndex,RegBase,1,0),
     RegBase != RegIndex,
-    reg_def_use.def_used(EABase,RegBase,EAAddr,_),
+    riscv_split_base_use(EABase,RegBase,EAAddr),
     riscv_jump_table_address_use(EAAddr,RegAddr,EALoad,LoadAddrReg),
     arch.memory_access("LOAD",EALoad,_,_,RegTarget,LoadAddrReg,"NONE",1,0),
     (
@@ -1550,7 +2077,7 @@ riscv_relative_jump_table_access(EAJump,TableStart,EALoad,RegIndex):-
     data_access(EALoad,_,_,LoadAddrReg,"NONE",1,0,4),
     reg_def_use.def_used(EALoad,RegTarget,EAAdd,_),
     arch.reg_reg_arithmetic_operation(EAAdd,RegJump,RegTarget,RegBase,1,0),
-    reg_def_use.def_used(EABase,RegBase,EAAdd,_),
+    riscv_split_base_use(EABase,RegBase,EAAdd),
     reg_def_use.def_used(EAAdd,RegJump,EAJump,_),
     reg_jump(EAJump,RegJump),
     code(EAJump),
@@ -1569,6 +2096,39 @@ riscv_relative_jump_table_access(EAJump,TableStart,EALoad,RegIndex):-
       3: (8, 5, 6, 7, 9, 11, 12, 13, 10, 1, 4, 2, 3, 14, 15, 16),
       4: (10, 9, 11, 12, 13, 1, 8, 5, 6, 7, 4, 2, 3, 14, 15, 16),
       5: (11, 12, 13, 9, 8, 5, 6, 7, 10, 1, 4, 2, 3, 14, 15, 16)
+
+// GCC-style entry-address spill: the full entry address (base + index*4) is
+// computed, spilled and reloaded; the reloaded register is the lw address and
+// the base is reloaded separately for the target add.
+riscv_relative_jump_table_access(EAJump,TableStart,EALoad,RegIndex):-
+    riscv_split_load(_,EALo,_,TableStart),
+    riscv_split_base_use(EALo,BaseReg,EAAddr),
+    (
+        arch.reg_reg_arithmetic_operation(EAAddr,AddrReg,RegIndex,BaseReg,1,0)
+        ;
+        arch.reg_reg_arithmetic_operation(EAAddr,AddrReg,BaseReg,RegIndex,1,0)
+    ),
+    RegIndex != BaseReg,
+    reg_def_use.def_used(EAAddr,AddrReg,EAStore,_),
+    arch.memory_access("STORE",EAStore,_,_,AddrReg,StoreBase,"NONE",_,StorePos),
+    (
+        arch.stack_pointer(StoreBase);
+        arch.frame_pointer(StoreBase)
+    ),
+    riscv_jt_spill_load(EAStore,EARead,_,LoadAddrReg),
+    reg_def_use.def_used(EARead,LoadAddrReg,EALoad,_),
+    arch.memory_access("LOAD",EALoad,_,_,RegTarget,LoadAddrReg,"NONE",1,0),
+    (
+        instruction_get_operation(EALoad,"LW");
+        instruction_get_operation(EALoad,"C.LW")
+    ),
+    data_access(EALoad,_,_,LoadAddrReg,"NONE",1,0,4),
+    reg_def_use.def_used(EALoad,RegTarget,EAAdd,_),
+    riscv_split_base_use(EALo,RegBase,EAAdd),
+    arch.reg_reg_arithmetic_operation(EAAdd,RegJump,RegTarget,RegBase,1,0),
+    reg_def_use.def_used(EAAdd,RegJump,EAJump,_),
+    reg_jump(EAJump,RegJump),
+    code(EAJump).
 
 jump_table_element_access(EALoad,4,TableStart,RegIndex):-
     riscv_relative_jump_table_access(_,TableStart,EALoad,RegIndex).
@@ -1669,7 +2229,7 @@ riscv_absolute_jump_table_base_reg(EABase,RegBase,TableStart):-
 
 riscv_absolute_jump_table_base(EAJump,TableStart):-
     riscv_absolute_jump_table_base_reg(EABase,RegBase,TableStart),
-    reg_def_use.def_used(EABase,RegBase,EAAdd,_),
+    riscv_split_base_use(EABase,RegBase,EAAdd),
     arch.reg_reg_arithmetic_operation(EAAdd,RegAddr,RegBase,RegIndex,1,0),
     RegIndex != RegBase,
     reg_def_use.def_used(EAAdd,RegAddr,EALoad,_),
@@ -1774,17 +2334,20 @@ symbolic_expr_from_relocation(EA,Size,Symbol,Addend,Dest):-
     binary_format("ELF"),
     relocation(EA,Type,Symbol,Addend,SymbolIndex,_,"RELA"),
     riscv_relocation_width(Type,Size),
+    !riscv_rodata_end_anchor(EA,_,_),
     Symbol != "",
     !ambiguous_symbol(Symbol),
     symbol(SymAddr,_,_,_,_,_,_,SymbolIndex,Symbol),
     Dest = as(as(SymAddr,number)+Addend,address).
 
 // Duplicate local labels (for example assembler-generated .L0 symbols for
-// %pcrel_lo) must be selected by address, not by name.
-symbolic_expr_from_relocation(EA,Size,"",Addend,Dest):-
+// %pcrel_lo) must be selected by address, not by name. Dest already includes
+// the relocation addend; the replacement symbol at Dest must not add it again.
+symbolic_expr_from_relocation(EA,Size,"",0,Dest):-
     binary_format("ELF"),
     relocation(EA,Type,Symbol,Addend,SymbolIndex,_,"RELA"),
     riscv_relocation_width(Type,Size),
+    !riscv_rodata_end_anchor(EA,_,_),
     Symbol != "",
     ambiguous_symbol(Symbol),
     symbol(SymAddr,_,_,_,_,_,_,SymbolIndex,Symbol),
@@ -1792,3 +2355,101 @@ symbolic_expr_from_relocation(EA,Size,"",Addend,Dest):-
 
 // Outside-section biased bases require a complete, independent use proof.
 #include "riscv_outside_section.dl"
+
+#include "riscv_retained_evidence.dl"
+
+#include "riscv_retained_pairs.dl"
+
+// ===================================================================
+// Thread-local storage: Local-Exec and Initial-Exec in executables
+// ===================================================================
+//
+// The thread pointer is tp, and a variable's TP offset is its offset in the
+// TLS template. The accesses are recovered from the code pattern, the TLS
+// segment and the dynamic relocations, never from retained relocations:
+//
+//   LE (relaxed by GNU ld):  lw a0, %tprel_lo(X)(tp)
+//                            addi a0, tp, %tprel_lo(X)
+//   IE:                      auipc a0, %tls_ie_pcrel_hi(X)
+//                            ld a0, %pcrel_lo(1b)(a0)
+//                            add a0, a0, tp
+
+/**
+The TLS template address 'Dest' whose TP offset is 'Offset'.
+*/
+.decl riscv_tls_address(Offset:number,Dest:address)
+
+riscv_tls_address(Offset,Dest):-
+    riscv_tls_offset_candidate(Offset),
+    Offset >= 0,
+    tls_segment(Start,End,_),
+    Dest = Start + as(Offset,address),
+    Dest < End.
+
+.decl riscv_tls_offset_candidate(Offset:number)
+
+riscv_tls_offset_candidate(Offset):-
+    riscv_tls_tp_operand(_,_,Offset).
+
+riscv_tls_offset_candidate(Value):-
+    riscv_split_load(_,_,_,GotEntry),
+    loaded_section(Beg,End,".got"),
+    GotEntry >= Beg,
+    GotEntry < End,
+    data_word(GotEntry,8,Value).
+
+/**
+Operand 'Index' of the instruction at 'EA' is an offset from tp: the
+displacement of a load or store based on tp, or the immediate of
+"addi rd, tp, imm".
+*/
+.decl riscv_tls_tp_operand(EA:address,Index:operand_index,Offset:number)
+
+riscv_tls_tp_operand(EA,Index,Offset):-
+    instruction_get_op(EA,Index,Op),
+    op_indirect_mapped(Op,"NONE","TP","NONE",_,Offset,_).
+
+riscv_tls_tp_operand(EA,2,Offset):-
+    instruction_get_operation(EA,"ADDI"),
+    instruction_get_op(EA,1,Source),
+    op_regdirect_contains_reg(Source,"TP"),
+    instruction_get_op(EA,2,Immediate),
+    op_immediate(Immediate,Offset,_).
+
+/**
+The AUIPC/load pair 'EAHi', 'EALo' reads the Initial-Exec GOT slot 'GotEntry'
+of 'Dest': the slot has no relocation and its value is added to tp.
+*/
+.decl riscv_tls_initial_exec_slot(EAHi:address,EALo:address,GotEntry:address,Dest:address)
+
+riscv_tls_initial_exec_slot(EAHi,EALo,GotEntry,Dest):-
+    riscv_split_load(EAHi,EALo,_,GotEntry),
+    loaded_section(Beg,End,".got"),
+    GotEntry >= Beg,
+    GotEntry < End,
+    !relocation(GotEntry,_,_,_,_,_,_),
+    data_word(GotEntry,8,Value),
+    riscv_tls_address(Value,Dest),
+    arch.load(EALo,_,_,Reg,_,_,_,_),
+    reg_def_use.def_used(EALo,Reg,EA_add,_),
+    (instruction_get_operation(EA_add,"ADD"); instruction_get_operation(EA_add,"C.ADD")),
+    instruction_get_op(EA_add,_,Pointer),
+    op_regdirect_contains_reg(Pointer,"TP").
+
+symbolic_operand_candidate(EA,Index,Dest,"data"),
+symbolic_operand_attribute(EA,Index,"TPREL"),
+symbolic_operand_attribute(EA,Index,"LO"),
+reconstructed_address_fragment(EA,Index):-
+    riscv_tls_tp_operand(EA,Index,Offset),
+    riscv_tls_address(Offset,Dest).
+
+// Initial-Exec through the GOT: the slot holds the variable's TP offset.
+symbolic_operand_attribute(EAHi,1,"TPREL"):-
+    riscv_split_load(EAHi,_,_,GotEntry),
+    relocation(GotEntry,"TLS_TPREL64",_,_,_,_,_).
+
+// Every load of a slot proved to be Initial-Exec reads that variable's TP offset.
+symbolic_operand_attribute(EAHi,1,"TPREL"):-
+    riscv_split_load(EAHi,_,_,GotEntry),
+    riscv_tls_initial_exec_slot(_,_,GotEntry,_).
+

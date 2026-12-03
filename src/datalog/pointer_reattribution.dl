@@ -547,6 +547,7 @@ moved_label_candidate(EA,Op_index,Dest,Address,2):-
       symbolic_operand(EA,Op_index,Dest,"data");
       got_relative_operand(EA,Op_index,Dest)
     ),
+    !code(Dest),
     Address < Dest,
     Dest < Address+Size.
 

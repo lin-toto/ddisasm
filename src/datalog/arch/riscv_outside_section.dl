@@ -178,9 +178,23 @@ riscv_outside_far_control_target(Lo,Target):-
     Target = as(as(Base,number) band -2,address).
 // A register transfer inferred from a split pair/underapproximate use-def
 // relation is not a complete target proof, even if named direct_call/jump.
+.decl riscv_outside_plt_dispatch(EA:address)
+// In the ELF PLT, jalr t1,0(t3) leaves the caller's return address in RA.
+// T1 identifies the stub to the lazy resolver. The import returns to the
+// caller, so the padding after this instruction is not a continuation.
+riscv_outside_plt_dispatch(EA):-
+    riscv_plt_got_sequence(Stub,Load,EA,Slot), relocation(Slot,"JUMP_SLOT",_,_,_,_,_),
+    plt_section(Name), loaded_section(Beg,End,Name), Beg <= Stub, EA+4 <= End,
+    code_in_block(EA,Stub), instruction_get_operation(Load,"LD"),
+    instruction(EA,4,_,"JALR",Base,Imm,Link,0,_,_),
+    op_regdirect_contains_reg(Base,"T3"), op_immediate(Imm,0,_),
+    op_regdirect_contains_reg(Link,"T1").
+
 .decl riscv_outside_early_expected_next(EA:address,Next:address)
 riscv_outside_early_expected_next(EA,Next):-
-    riscv_outside_upper_enabled(), may_fallthrough(EA,Next), code(EA),
+    riscv_outside_upper_enabled(), code(EA),
+    (may_fallthrough(EA,Next); arch.call(EA,_), next(EA,Next)),
+    !riscv_outside_plt_dispatch(EA),
     !riscv_outside_c_noreturn_plt_call(EA).
 // Retain every call continuation except a direct, dynamically JUMP_SLOT-bound
 // PLT call to C exit, also confirmed by DDisasm's own refined noreturn fact.
@@ -205,9 +219,6 @@ riscv_outside_c_noreturn_plt_call(EA):-
     relocation(GotEntry,"JUMP_SLOT",Name,_,_,_,_),
     match("exit(@.*)?",Name), no_return_call_refined(EA).
 
-riscv_outside_early_expected_next(EA,Next):-
-    riscv_outside_upper_enabled(), next(EA,Next), arch.call(EA,_), code(EA),
-    !riscv_outside_c_noreturn_plt_call(EA).
 riscv_outside_early_expected_next(EA,Next):-
     riscv_outside_upper_enabled(), riscv_outside_direct_jump(EA,Next), code(EA).
 // A resolved-transfer row or one guessed jump-table entry is positive evidence,

@@ -214,6 +214,15 @@ arch.lra_caller_saved("R10").
 arch.lra_caller_saved("R11").
 arch.lra_caller_saved("RFLAGS").
 
+arch.lra_dwarf_register("RAX",0).
+arch.lra_dwarf_register("RDX",1).
+arch.lra_dwarf_register("RCX",2).
+arch.lra_dwarf_register("RBX",3).
+arch.lra_dwarf_register("RSI",4).
+arch.lra_dwarf_register("RDI",5).
+arch.lra_dwarf_register("RBP",6).
+arch.lra_dwarf_register(cat("R",to_string(I)),I):- I = range(8,16).
+
 arch.lra_argument_register(Reg):-
     arch.integer_reg_param(Reg,_).
 arch.lra_argument_register("RAX"):- binary_format("ELF").

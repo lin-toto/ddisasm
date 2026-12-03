@@ -72,7 +72,7 @@ void DisassemblyPass::loadImpl(AnalysisPassResult& Result, const gtirb::Context&
 
     if(Program)
     {
-        std::vector<std::string> Options;
+        auto Options = RiscvJumpTableOptions;
         if(NoCfiDirectives)
         {
             Options.push_back("no-cfi-directives");
@@ -80,6 +80,10 @@ void DisassemblyPass::loadImpl(AnalysisPassResult& Result, const gtirb::Context&
         if(AllowAmbiguousDataPointers)
         {
             Options.push_back("allow-ambiguous-data-pointers");
+        }
+        if(RelocationCompleteData)
+        {
+            Options.push_back("relocation-complete-data");
         }
         relations::insert(*Program, "option", Options);
     }
@@ -90,11 +94,14 @@ void DisassemblyPass::transformImpl(AnalysisPassResult& Result, gtirb::Context& 
 {
     DatalogAnalysisPass::transformImpl(Result, Context, Module);
 
-    checkAmbiguousDataPointers(Result, *Program, AllowAmbiguousDataPointers);
+    checkRiscvSpilledAuipcEscapes(Result, *Program);
+    if(!Result.Errors.empty())
+        return;
+    auto PlainWords = checkAmbiguousDataPointers(Result, *Program, AllowAmbiguousDataPointers);
     if(!Result.Errors.empty())
         return;
 
-    disassembleModule(Context, Module, *Program, SelfDiagnose);
+    disassembleModule(Context, Module, *Program, SelfDiagnose, PlainWords);
     checkRiscvOutsideGuesses(Result, Module, *Program);
     performSanityChecks(Result, *Program, SelfDiagnose, IgnoreErrors);
 }

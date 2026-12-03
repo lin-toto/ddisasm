@@ -153,6 +153,14 @@ int main(int argc, char **argv)
         "allow-ambiguous-data-pointers",
         "Allow legacy guesses for ELF data words without pointer relocation evidence; "
         "warn about affected objects. Prefer PIE or a link with --emit-relocs.")(
+        "enable-riscv-jump-table-a",
+        "Ignore stale mapping and out-of-section symbols in RISC-V jump tables (rule A).")(
+        "enable-riscv-jump-table-d1",
+        "Allow interior labels in bounded RISC-V jump tables (rule D1).")(
+        "relocation-complete-data",
+        "Assert all movable pointers carry retained relocations; in ordinary ET_EXEC data "
+        "sections keep unrelocated candidate words numeric. Excludes literal-address "
+        "pointers and partially stripped inputs; not a tool-proven property.")(
         "keep-functions,K", po::value<std::vector<std::string>>()->multitoken(),
         "Print the given functions even if they are skipped by default (e.g. _start)")(
         "self-diagnose",
@@ -286,9 +294,16 @@ int main(int argc, char **argv)
 
     AnalysisPipeline Pipeline;
     Pipeline.addListener(std::make_shared<DDisasmPipelineListener>());
+    std::vector<std::string> RiscvJumpTableOptions;
+    for(const char* Option : {"enable-riscv-jump-table-a", "enable-riscv-jump-table-d1"})
+    {
+        if(vm.count(Option))
+            RiscvJumpTableOptions.emplace_back(Option);
+    }
     Pipeline.push<DisassemblyPass>(vm.count("self-diagnose") != 0, vm.count("ignore-errors") != 0,
                                    vm.count("no-cfi-directives") != 0,
-                                   vm.count("allow-ambiguous-data-pointers") != 0);
+                                   vm.count("allow-ambiguous-data-pointers") != 0,
+                                   vm.count("relocation-complete-data") != 0, RiscvJumpTableOptions);
 
     if(vm.count("skip-function-analysis") == 0)
     {

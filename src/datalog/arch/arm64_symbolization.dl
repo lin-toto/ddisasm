@@ -585,6 +585,16 @@ movz_movk_shift_group(2, "G1").
 movz_movk_shift_group(4, "G2").
 movz_movk_shift_group(8, "G3").
 
+// Retained relocations distinguish absolute address slices from integers
+// that merely coincide with an address. Also guard the generic EXEC operand
+// rule so a raw 16-bit slice cannot be inferred as a separate pointer.
+elf_absolute_operand_without_relocation(EA,1):-
+    binary_format("ELF"), binary_type("EXEC"),
+    elf_static_relocation_section(_),
+    instruction_get_operation(EA,Operation),
+    (Operation = "MOVZ"; Operation = "MOVK"),
+    !relocation(EA,_,_,_,_,_,_).
+
 /**
 For non-PIE (EXEC) binaries, generate symbolic operand candidates
 when a complete MOVZ+MOVK chain constructs a value that matches a known
@@ -605,7 +615,8 @@ symbolic_operand_candidate(EA, 1, Dest, Type):-
     ),
     movz_movk_member(EA, EA_first, EA_last),
     movz_movk_insn(EA, _, _, ShiftMask, _),
-    movz_movk_shift_group(ShiftMask, Group).
+    movz_movk_shift_group(ShiftMask, Group),
+    !elf_absolute_operand_without_relocation(EA,1).
 
 // Track only operations that preserve the address represented by a completed
 // MOVZ/MOVK chain.  The generic def_used_for_address relation is deliberately
@@ -717,3 +728,146 @@ unlikely_have_symbolic_immediate(EA):-
     instruction_get_operation(EA, Operation),
     (Operation = "MOVZ" ; Operation = "MOVK"),
     !movz_movk_member(EA, _, _).
+
+// ===================================================================
+// Thread-local storage: Local-Exec and Initial-Exec in executables
+// ===================================================================
+//
+// The thread pointer is read from TPIDR_EL0. A variable's TP offset is its
+// offset in the TLS template plus the 16-byte TCB rounded up to the TLS
+// alignment. The accesses are recovered from the code pattern, the TLS
+// segment and the dynamic relocations, never from retained relocations:
+//
+//   LE:            add x1, xTP, :tprel_hi12:X, lsl #12
+//                  add x1, x1, :tprel_lo12_nc:X
+//   IE (relaxed):  movz x1, :tprel_g1:X
+//                  movk x1, :tprel_g0_nc:X
+//                  add x2, xTP, x1           (or a load/store at [xTP, x1])
+//   IE:            adrp x1, :gottprel:X
+//                  ldr x1, [x1, :gottprel_lo12:X]
+
+/**
+Register 'Reg' as defined at 'EA' holds the thread pointer: it is read from
+TPIDR_EL0 or copied from such a register.
+*/
+.decl arm64_thread_pointer(EA:address,Reg:register)
+
+arm64_thread_pointer(EA,Reg):-
+    instruction_get_operation(EA,"MRS"),
+    instruction_get_op(EA,_,Op),
+    op_special(Op,"system",Name),
+    (Name = "tpidr_el0"; Name = "TPIDR_EL0"),
+    reg_def_use.def_used(EA,Reg,_,_).
+
+arm64_thread_pointer(EA,Reg):-
+    arm64_thread_pointer(EA_def,Pointer),
+    reg_def_use.def_used(EA_def,Pointer,EA,_),
+    arch.move_reg_reg(EA,Reg,Pointer).
+
+/**
+The TLS template address 'Dest' whose TP offset is 'Offset'.
+*/
+.decl arm64_tls_address(Offset:number,Dest:address)
+
+arm64_tls_address(Offset,Dest):-
+    arm64_tls_offset_candidate(Offset),
+    tls_segment(Start,End,Align),
+    Template = Offset - as(@functor_aligned(16,max(Align,1)),number),
+    Template >= 0,
+    Dest = Start + as(Template,address),
+    Dest < End.
+
+.decl arm64_tls_offset_candidate(Offset:number)
+
+arm64_tls_offset_candidate(Hi*4096+Lo):-
+    arm64_tls_local_exec_pair(_,_,Hi,Lo).
+
+arm64_tls_offset_candidate(Value):-
+    arm64_tls_relaxed_initial_exec(_,_,Value).
+
+/**
+Local-Exec: 'EA_hi' adds 'Hi' << 12 to the thread pointer and 'EA_lo' adds 'Lo'
+to that result.
+*/
+.decl arm64_tls_local_exec_pair(EA_hi:address,EA_lo:address,Hi:number,Lo:number)
+
+arm64_tls_local_exec_pair(EA_hi,EA_lo,Hi,Lo):-
+    arm64_thread_pointer(EA_tp,Pointer),
+    reg_def_use.def_used(EA_tp,Pointer,EA_hi,1),
+    instruction_get_operation(EA_hi,"ADD"),
+    instruction_get_op(EA_hi,2,HiOp),
+    op_immediate(HiOp,Hi,_),
+    op_shifted(EA_hi,2,12,"LSL"),
+    instruction_get_op(EA_hi,3,MidOp),
+    op_regdirect_contains_reg(MidOp,Mid),
+    reg_def_use.def_used(EA_hi,Mid,EA_lo,1),
+    instruction_get_operation(EA_lo,"ADD"),
+    instruction_get_op(EA_lo,2,LoOp),
+    op_immediate(LoOp,Lo,_),
+    !op_shifted(EA_lo,2,12,_).
+
+/**
+Initial-Exec relaxed by the linker: the MOVZ/MOVK pair 'EA_movz', 'EA_movk'
+builds the TP offset 'Value', which is added to the thread pointer. The
+linker relaxes ADRP and LDR in place, so the pair is linked by def-use, not
+adjacency: compilers schedule other instructions between them.
+*/
+.decl arm64_tls_relaxed_initial_exec(EA_movz:address,EA_movk:address,Value:number)
+
+arm64_tls_relaxed_initial_exec(EA_movz,EA_movk,High bor Low):-
+    movz_movk_insn(EA_movz,Reg,High,2,"MOVZ"),
+    reg_def_use.def_used(EA_movz,Reg,EA_movk,_),
+    movz_movk_insn(EA_movk,Reg,Low,1,"MOVK"),
+    reg_def_use.def_used(EA_movk,Reg,EA_use,_),
+    arm64_thread_pointer(EA_tp,Pointer),
+    reg_def_use.def_used(EA_tp,Pointer,EA_use,_).
+
+reconstructed_address_fragment(EA_movz,1),
+reconstructed_address_fragment(EA_movk,1):-
+    arm64_tls_relaxed_initial_exec(EA_movz,EA_movk,_).
+
+// Both halves are fragments of one TP offset, not scalar immediates (a zero
+// high part is not a bitmask).
+reconstructed_address_fragment(EA_hi,2),
+reconstructed_address_fragment(EA_lo,2):-
+    arm64_tls_local_exec_pair(EA_hi,EA_lo,_,_).
+
+// A shared high part takes the lowest of its variables; all of them have
+// the same high bits.
+symbolic_operand_candidate(EA_hi,2,Dest,"data"),
+symbolic_operand_attribute(EA_hi,2,"TPREL"),
+symbolic_operand_attribute(EA_hi,2,"HI12"):-
+    arm64_tls_local_exec_pair(EA_hi,_,_,_),
+    Dest = min D : { arm64_tls_local_exec_pair(EA_hi,_,Hi,Lo), arm64_tls_address(Hi*4096+Lo,D) }.
+
+symbolic_operand_candidate(EA_lo,2,Dest,"data"),
+symbolic_operand_attribute(EA_lo,2,"TPREL"),
+symbolic_operand_attribute(EA_lo,2,"LO12"):-
+    arm64_tls_local_exec_pair(_,EA_lo,Hi,Lo),
+    arm64_tls_address(Hi*4096+Lo,Dest).
+
+symbolic_operand_candidate(EA_movz,1,Dest,"data"),
+symbolic_operand_attribute(EA_movz,1,"TPREL"),
+symbolic_operand_attribute(EA_movz,1,"G1"),
+symbolic_operand_candidate(EA_movk,1,Dest,"data"),
+symbolic_operand_attribute(EA_movk,1,"TPREL"),
+symbolic_operand_attribute(EA_movk,1,"G0"):-
+    arm64_tls_relaxed_initial_exec(EA_movz,EA_movk,Value),
+    arm64_tls_address(Value,Dest).
+
+// Initial-Exec through the GOT: the slot holds the variable's TP offset.
+symbolic_operand_attribute(EA,1,"TPREL"),
+symbolic_operand_attribute(EA_ldr,1,"TPREL"):-
+    split_load_for_symbolization(EA,EA_ldr,Dest,"LDR/STR"),
+    instruction_get_operation(EA,"ADRP"),
+    arm64_got_slot(Dest),
+    relocation(Dest,"TLS_TPREL64",_,_,_,_,_).
+// Mapping-label spellings repeat across input objects, including debug sections.
+// Preserve the LSDA address so the C++ builder can select its exact symbol.
+.decl arm64_cfi_lsda_reference(Function:address,LSDA:address)
+.output arm64_cfi_lsda_reference
+arm64_cfi_lsda_reference(Function,LSDA):-
+    fde_entry(Fde,_,_,_,_,LSDA),
+    fde_block_addresses(Fde,Function,_),
+    LSDA != 0.
+

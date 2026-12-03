@@ -252,6 +252,16 @@ one instruction in that program.
 .decl fde_instruction(FdeAddr:address,Index:unsigned,Size:unsigned,InsnAddr:address,Insn:symbol,Op1:number,Op2:number)
 .input fde_instruction
 
+// CFI state over half-open code intervals, decoded by ElfExceptionDecoder.
+// Saved columns do not require the current register value when unwinding.
+// Register rules and the CFA can still read other current register columns.
+.decl fde_saved_register(Beg:address,End:address,Column:unsigned)
+.input fde_saved_register
+.decl fde_unwind_register(Beg:address,End:address,Column:unsigned)
+.input fde_unwind_register
+.decl fde_unwind_unknown(Beg:address,End:address)
+.input fde_unwind_unknown
+
 /**
 A LSDA defines the exception information of a region of code (typically a procedure).
 This is located in section '.gcc_except_table'. A LSDA entry contains two main elements

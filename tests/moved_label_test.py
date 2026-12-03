@@ -1,4 +1,6 @@
 import platform
+import subprocess
+import tempfile
 import unittest
 from disassemble_reassemble_check import (
     compile,
@@ -13,6 +15,44 @@ ex_asm_dir = ex_dir / "asm_examples"
 
 
 class MovedLabelTests(unittest.TestCase):
+    @unittest.skipUnless(
+        platform.system() == "Linux" and platform.machine() == "x86_64",
+        "requires Linux x86-64 assembly",
+    )
+    def test_branch_after_padding_in_sized_alias(self):
+        source = ex_asm_dir / "ex_moved_label_code" / "mini.s"
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "mini"
+            for sized in (False, True):
+                with self.subTest(sized=sized):
+                    flags = ["-Wa,--defsym,ALIAS_SIZE=1"] if sized else []
+                    subprocess.run(
+                        [
+                            "gcc", "-no-pie", "-nostdlib", "-Wl,-e,main",
+                            "-Wl,--emit-relocs", *flags, source, "-o", binary,
+                        ],
+                        check=True,
+                    )
+                    module = disassemble(
+                        binary, extra_args=["--allow-ambiguous-data-pointers"]
+                    ).ir().modules[0]
+                    entry = next(module.symbols_named("count_loop")).referent
+                    # .Lloop begins at the next 16-byte alignment boundary.
+                    (loop,) = module.code_blocks_at(entry.address + 16)
+                    sources = [
+                        edge.source for edge in loop.incoming_edges
+                        if edge.label.type == gtirb.Edge.Type.Branch
+                    ]
+                    self.assertEqual(len(sources), 2)  # jmp and jnz
+                    for block in sources:
+                        ((_, _, expression),) = module.symbolic_expressions_at(
+                            range(block.address, block.address + block.size)
+                        )
+                        self.assertIsInstance(expression, gtirb.SymAddrConst)
+                        self.assertEqual(expression.offset, 0)
+                        self.assertIs(expression.symbol.referent, loop)
+                        self.assertFalse(expression.symbol.at_end)
+
     @unittest.skipUnless(
         platform.system() == "Linux", "This test is linux only."
     )

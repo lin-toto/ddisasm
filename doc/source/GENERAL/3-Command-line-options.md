@@ -32,9 +32,18 @@ Ddisasm accepts the following options:
 `--ignore-errors`
 :   Return success even if there are disassembly errors.
 
+`--enable-riscv-jump-table-a`
+:   Ignore mapping and out-of-section symbols as boundaries in RISC-V relative jump tables. The default treats these symbols as boundaries.
+
+`--enable-riscv-jump-table-d1`
+:   Allow interior symbols and separate data references in RISC-V relative jump tables whose index bound is proven. The default treats them as boundaries. The two flags operate independently.
+
 `--allow-ambiguous-data-pointers`
-:   Explicitly permit legacy ELF absolute-data pointer guesses, with a warning
-    naming affected objects. By default, a selected pointer without relocation
+:   Explicitly permit naturally aligned legacy ELF absolute-data pointer guesses,
+    with a warning naming affected objects. When a guessed source word's address
+    is not a multiple of its width, DDisasm keeps its original bytes and reports
+    the address, width, value and owner. An original relocation retains its
+    normal interpretation. By default, a selected pointer without relocation
     evidence is an error: an address-shaped integer is indistinguishable from a
     pointer, and changing its value during relayout can corrupt the program.
     `--ignore-errors` does not enable this policy. Prefer a PIE input or link

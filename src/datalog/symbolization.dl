@@ -223,6 +223,21 @@ symbolic_operand_candidate(EA,Op_index,Dest,Type):-
         Type = "data"
     ).
 
+// In linked ELF x64 inputs with retained relocations, an absolute address
+// operand has a relocation at its encoded field. A coincident integer does
+// not. ARM64 contributes its wide-move forms in arm64_symbolization.dl.
+// Relative transfers and RIP-relative operands keep their existing inference.
+.decl elf_absolute_operand_without_relocation(EA:address,Index:operand_index)
+
+elf_absolute_operand_without_relocation(EA,Index):-
+    binary_format("ELF"), binary_isa("X64"),
+    elf_static_relocation_section(_),
+    (
+        instruction_immediate_offset(EA,Index,Offset,_);
+        instruction_displacement_offset(EA,Index,Offset,_)
+    ),
+    !relocation(EA+Offset,_,_,_,_,_,_).
+
 // Symbolic operands that can only occur in executables
 symbolic_operand_candidate(EA,Op_index,Dest_addr,Type):-
     binary_type("EXEC"),
@@ -235,8 +250,11 @@ symbolic_operand_candidate(EA,Op_index,Dest_addr,Type):-
         !direct_call(EA,_),
         !direct_jump(EA,_)
         ;
-        op_indirect(Op,_,_,_,_,Dest,_),
+        op_indirect_mapped(Op,_,RegBase,_,_,Dest,_),
         Dest_addr = as(Dest,address),
+        // A named retained relocation can suppress pc_relative_operand.
+        // The encoded RIP displacement is still relative, not an address.
+        (!binary_isa("X64"); !arch.pc_reg(RegBase)),
         !pc_relative_operand(EA,Op_index,_),
         !split_load_operand(EA,Op_index,_)
     ),
@@ -246,7 +264,8 @@ symbolic_operand_candidate(EA,Op_index,Dest_addr,Type):-
         data_segment(Begin,End),
         Dest_addr >= Begin, Dest_addr <= End,
         Type = "data"
-    ).
+    ),
+    !elf_absolute_operand_without_relocation(EA,Op_index).
 
 // Deal with pie and relocatable code
 symbolic_operand_candidate(EA,Op_index,Dest,Type):-
@@ -435,7 +454,10 @@ symbolic_operand(EA,Op_index,Value,Type):-
 
 labeled_data_candidate(EA):-
     !binary_isa("ARM"),
-    symbol(EA,_,_,_,_,_,_,_,_).
+    symbol(EA,_,_,_,_,_,_,_,_),
+    // Stale .eh_frame mapping symbols in Clang RISC-V binaries point outside
+    // their own section; they are not data objects and must not bound a table.
+    !ignored_table_symbol(EA).
 
 labeled_data_candidate(EA):-
     symbolic_operand(_,_,EA,"data").
@@ -462,6 +484,46 @@ symbol_minus_symbol_candidate(EA,Size,Symbol1,Symbol2,as(Scale,unsigned),Offset)
     ),
     // If Symbol1 is zero, we have an absolute address.
     Symbol1 != 0.
+
+// Bounded relative tables can select data, such as string prefixes, instead
+// of code. Reuse the indexed load and value proof, requiring retained PC32
+// entries and a signed load followed by addition of the same table base.
+symbol_minus_symbol_candidate(EA,4,TableStart,Dest,1,0):-
+    binary_format("ELF"), binary_isa("X64"), binary_type("EXEC"),
+    jump_table_element_access(LoadEA,4,TableStart,_),
+    arch.extend_load(LoadEA,1,32),
+    (
+        value_reg(AddEA,_,LoadEA,Reg,1,as(TableStart,number),_), Reg != "NONE"
+        ;
+        // A returned pointer need not enter used-for-address value analysis.
+        // The local def-use chain still proves the full-width base addition.
+        reg_def_use.def_used(LoadEA,LoadReg,AddEA,_),
+        const_value_reg_used(AddEA,_,_,BaseReg,as(TableStart,number)),
+        arch.reg_reg_arithmetic_operation(AddEA,_,LoadReg,BaseReg,1,0),
+        instruction_get_dest_op(AddEA,_,DstOp), op_regdirect(DstOp,DstReg),
+        arch.register_size_bytes(DstReg,8)
+    ),
+    code(AddEA),
+    (
+        jump_table_max(TableStart,End)
+        ;
+        // Some callers already constrain the index. The original object
+        // extent still bounds the retained PC32 table precisely.
+        defined_symbol(TableStart,TableSize,"OBJECT",_,_,_,_,_,_),
+        TableSize >= 4, TableSize % 4 = 0,
+        End = TableStart+TableSize-4
+    ),
+    // The retained relocation already supplies EA. Bound its indexed lookup
+    // instead of walking the table range again for every relocation.
+    EA >= TableStart, EA < End+4, (EA-TableStart) % 4 = 0,
+    relocation(TableStart,"PC32",_,_,_,Section,_),
+    relocation(EA,"PC32",_,_,_,Section,_),
+    elf_static_relocation_section(Section),
+    data_segment(SourceBeg,SourceEnd),
+    SourceBeg <= TableStart, EA+4 <= SourceEnd,
+    data_word(EA,4,Diff),
+    Dest = as(as(TableStart,number)+Diff,address),
+    data_segment(DestBeg,DestEnd), DestBeg <= Dest, Dest < DestEnd.
 
 // Displacements in indirect operands with address-value register
 // need to be symbolized.
@@ -2478,11 +2540,31 @@ discarded_data_object(EA_f,Size_f,Type_f):-
         Type_f = Type2
     ).
 
+// Global caller assertion, not an inferred completeness proof. Require at
+// least one retained static REL/RELA table linked to SYMTAB. A scalar-only
+// ordinary data section may have no relocation table of its own.
+// The pre-existing covered-section default above remains unchanged.
+.decl relocation_complete_numeric_word(EA:address,Size:unsigned)
+
+relocation_complete_numeric_word(EA,Size):-
+    option("relocation-complete-data"),
+    binary_format("ELF"), binary_type("EXEC"),
+    data_object(EA,Size,"symbol"),
+    loaded_section(Beg,End,Section),
+    EA >= Beg, EA+Size <= End,
+    !section_property(Section,"Executable"),
+    elf_static_relocation_section(_),
+    Section != ".got", Section != ".got.plt", Section != ".dynamic",
+    !source_in_special_data_section(EA,Size),
+    !abi_function_pointer_word(EA),
+    !relocation(EA,_,_,_,_,_,_).
+
 // predicates to export
 
 symbolic_data(EA,Size,as(Val,address)):-
     data_object(EA,Size,"symbol"),
-    address_in_data_refined(EA,Val).
+    address_in_data_refined(EA,Val),
+    !relocation_complete_numeric_word(EA,Size).
 
 // Heuristic scores cannot prove that a numeric data word is a pointer. In
 // particular, alignment, a target symbol and pointer-array shape all also
@@ -2559,7 +2641,10 @@ labeled_ea(EA):-
 
 labeled_ea(TargetEA):-
     // Generate labels for empty symbolic expressions
-    symbolic_expr_from_relocation(_,_,"",_,TargetEA).
+    symbolic_expr_from_relocation(Field,_,"",_,TargetEA),
+    // PC32 switch entries encode S+A-P relative to the table base.
+    // Their raw S+A is not a destination and can fall inside an instruction.
+    !relative_table_relocation(Field).
 
 data_object_boundary(EA):-
     labeled_ea(EA);
@@ -2594,7 +2679,7 @@ bss_data(EA):-
 // Final symbolic expressions in terms of symbols
 
 // A retained PC32 relocation describes S+A-P, not an absolute pointer. For
-// recognized switch entries use the proven target/table-base relationship:
+// recognized relative tables use the proven target/table-base relationship:
 // A may include the entry's offset from the table base, so using S+A as the
 // target would attach a label in the middle of a different instruction after
 // rewriting. The original relocation still informs earlier analyses.
@@ -2607,6 +2692,31 @@ relative_table_relocation(EA):-
     relocation(EA,"PC32",_,_,_,Section,_),
     elf_static_relocation_section(Section),
     symbol_minus_symbol(EA,4,_,_,_,_).
+
+// A retained RIP-relative reference can point inside an indivisible PC32
+// switch entry (for example, the following byte array minus one). An integral
+// label cannot follow IR relayout; anchor the expression to the entry instead.
+.decl relocated_table_byte_pointer(Field:address,Entry:address,Offset:number)
+
+relocated_table_byte_pointer(EA+FieldOffset,Entry,as(Dest,number)-as(Entry,number)):-
+    binary_format("ELF"), binary_isa("X64"), binary_type("EXEC"),
+    code(EA), pc_relative_operand(EA,Index,Dest),
+    instruction_displacement_offset(EA,Index,FieldOffset,4),
+    relocation(EA+FieldOffset,"PC32","",_,_,Section,_),
+    elf_static_relocation_section(Section),
+    symbolic_expr_from_relocation(EA+FieldOffset,4,"",0,Dest),
+    !relocation_target_symbol(Dest,_),
+    bounded_pc32_jump_table_entry(Entry,TableStart,TableStart),
+    relative_table_relocation(Entry),
+    Entry < Dest, Dest < Entry+4.
+
+labeled_ea(Entry):-
+    relocated_table_byte_pointer(_,Entry,_).
+
+symbolic_expr(Field,4,Name,Offset),
+symbolic_expr_symbol_address(Field,1,Name,Entry):-
+    relocated_table_byte_pointer(Field,Entry,Offset),
+    best_symexpr_symbol(Entry,Name,"Beg").
 
 // A linked local transfer can retain a relocation to function+offset while
 // the decoded destination is a distinct block. Rewriters move that block
@@ -2663,6 +2773,7 @@ symbolic_expr(EA,Size,Symbol,Offset),
 symbolic_expr_symbol_address(EA,1,Symbol,TargetEA):-
     symbolic_expr_from_relocation(EA,Size,"",Offset,TargetEA),
     !relative_table_relocation(EA),
+    !relocated_table_byte_pointer(EA,_,_),
     best_symexpr_symbol(TargetEA,Symbol,_).
 
 symbolic_expr_symbol_minus_symbol(EA,Size,SymbolName1,SymbolName2,Scale,Offset):-

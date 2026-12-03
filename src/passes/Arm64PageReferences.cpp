@@ -163,9 +163,18 @@ void restoreRelaxedPages(gtirb::Module& Module,
             auto& High = State.Instructions[I];
             uint64_t WithinPage = High.Address & 4095;
             if(High.ExactRegister < 0 || (High.ExactAddress & 4095)
-               || (WithinPage != 0xff8 && WithinPage != 0xffc)
-               || expression(*Block, High.Address))
+               || (WithinPage != 0xff8 && WithinPage != 0xffc))
                 continue;
+            // A page can coincide with an unrelated data object. In that case
+            // symbolization retains an exact ADR expression rather than leaving
+            // it numeric. Validate that expression before canonicalizing it.
+            if(const auto* Expr = expression(*Block, High.Address))
+            {
+                const auto* Constant = std::get_if<gtirb::SymAddrConst>(Expr);
+                if(!Constant || !Constant->Attributes.empty() || !Constant->Sym->getAddress()
+                   || uint64_t(*Constant->Sym->getAddress()) + Constant->Offset != High.ExactAddress)
+                    continue;
+            }
             int Register = High.ExactRegister;
             gtirb::Symbol* Symbol = nullptr;
             int64_t Addend = 0;
@@ -180,17 +189,36 @@ void restoreRelaxedPages(gtirb::Module& Module,
                 {
                     const auto* Expr = expression(*Block, Low.Address);
                     const auto* Difference = Expr ? std::get_if<gtirb::SymAddrAddr>(Expr) : nullptr;
+                    const auto* Constant = Expr ? std::get_if<gtirb::SymAddrConst>(Expr) : nullptr;
+                    gtirb::Symbol* Target = nullptr;
+                    int64_t Offset = 0;
+                    if(Difference && Difference->Scale == 1 && Difference->Attributes.empty()
+                       && !Difference->Sym2->hasReferent() && Difference->Sym2->getAddress()
+                       && uint64_t(*Difference->Sym2->getAddress()) == High.ExactAddress)
+                    {
+                        Target = Difference->Sym1;
+                        Offset = Difference->Offset;
+                    }
+                    else if(Constant && Constant->Attributes.empty() && Constant->Offset == 0
+                            && Low.GotLoad)
+                    {
+                        // Retained GOT relocations can leave a bare slot expression
+                        // on the LDR. Require a real forwarded GOT slot as well as
+                        // exact agreement with the encoded effective address.
+                        const auto* Data = Constant->Sym->getReferent<gtirb::DataBlock>();
+                        const auto* Section = Data ? Data->getByteInterval()->getSection() : nullptr;
+                        const auto* Forwarding = Module.getAuxData<gtirb::schema::SymbolForwarding>();
+                        if(Section && (Section->getName() == ".got" || Section->getName() == ".got.plt")
+                           && Forwarding && Forwarding->count(Constant->Sym->getUUID()))
+                            Target = Constant->Sym;
+                    }
                     if(Low.LowRegister != Register || Low.LowValueReads[Register]
-                       || !Difference || Difference->Scale != 1
-                       || !Difference->Attributes.empty() || Difference->Sym2->hasReferent()
-                       || !Difference->Sym1->getAddress() || !Difference->Sym2->getAddress()
-                       || uint64_t(*Difference->Sym2->getAddress()) != High.ExactAddress
-                       || uint64_t(*Difference->Sym1->getAddress()) + Difference->Offset
-                              != High.ExactAddress + Low.LowOffset
-                       || (Symbol && (Symbol != Difference->Sym1 || Addend != Difference->Offset)))
+                       || !Target || !Target->getAddress()
+                       || uint64_t(*Target->getAddress()) + Offset != High.ExactAddress + Low.LowOffset
+                       || (Symbol && (Symbol != Target || Addend != Offset)))
                         break;
-                    Symbol = Difference->Sym1;
-                    Addend = Difference->Offset;
+                    Symbol = Target;
+                    Addend = Offset;
                     Uses.push_back(J);
                 }
                 if(Low.Writes[Register])

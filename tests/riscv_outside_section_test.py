@@ -205,6 +205,60 @@ ret
                 self.assertIn((symbols["returning_call"], symbols["returning_next"]),
                               edges)
 
+    def test_tail_to_plt_does_not_reach_next_function(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, binary = root / "tail.S", root / "tail.so"
+            source.write_text("""
+.option norvc
+.text
+.globl first, acquire, indirect
+.type first,@function
+first: mv t0,a1
+ld a0,0(a1)
+ret
+.type acquire,@function
+acquire:
+.Lhi: auipc a1,%pcrel_hi(slot)
+addi t0,a1,%pcrel_lo(.Lhi)
+ld a0,0(t0)
+tail imported
+.type indirect,@function
+indirect: jalr t1,0(t3)
+ret
+.bss
+.balign 4096
+.type slot,@object
+slot: .zero 8
+.size slot,.-slot
+""")
+            self.run_command("compile", ["riscv64-linux-gnu-gcc", "-nostdlib", "-shared",
+                                         "-Wl,--build-id=none", str(source), "-o", str(binary)])
+            strict, _, _ = self.lift(root, binary, "strict")
+            self.assertIsNone(strict)  # The physical A1 can still reach the import.
+            module, _, _ = self.lift(root, binary, "plt", ["--allow-ambiguous-data-pointers"])
+            self.assertIsNotNone(module)
+            def address(name):
+                return next(module.symbols_named(name)).referent.address
+            def target(ea):
+                _, _, expr = next(module.symbolic_expressions_at(ea))
+                self.assertIsInstance(expr, gtirb.SymAddrConst)
+                return expr.symbol.referent.address + expr.offset
+            hi = address("acquire")
+            self.assertEqual(target(hi), address("slot"))
+            self.assertEqual(target(hi + 4), hi)
+            self.assertFalse(list(module.symbolic_expressions_at(address("first") + 4)))
+
+            debug = root / "plt-debug" / "disassembly"
+            def pairs(name):
+                with (debug / (name + ".csv")).open() as stream:
+                    return {(int(a, 0), int(b, 0)) for a, b in csv.reader(stream, delimiter="\t")}
+            edges = pairs("riscv_outside_next")
+            ((dispatch, _),) = pairs("riscv_plt_got_entry")
+            self.assertNotIn((dispatch, dispatch + 4), edges)
+            other = address("indirect")
+            self.assertIn((other, other + 4), edges)
+
     def lift(self, root, binary, form, extra_options=()):
         output = root / (form + ".gtirb")
         debug = root / (form + "-debug")

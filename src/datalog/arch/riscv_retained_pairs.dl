@@ -1,0 +1,49 @@
+// A contiguous AUIPC/low pair has a definite local register definition even
+// if a conservative reaching-definition merge reports others. Require both
+// explicit relocations, their exact .symtab identity and anchor, and agreement
+// with the decoded completed address. Do not override multiple destinations,
+// competing relocations, or an independently reachable low instruction.
+.decl riscv_retained_pair_candidate(Hi:address,Lo:address,Index:operand_index,Dest:address)
+.decl riscv_retained_pair_conflict(Hi:address,Lo:address)
+.decl riscv_retained_split_pair(Hi:address,Lo:address)
+.output riscv_retained_split_pair
+
+riscv_retained_pair_candidate(Hi,Lo,Index,Dest):-
+    binary_format("ELF"), binary_type("EXEC"), !elf_has_runtime_text_relocations(),
+    next(Hi,Lo), riscv_split_load(Hi,Lo,Index,Dest),
+    relocation(Hi,"PCREL_HI20",Name,Addend,SymIndex,Section,"RELA"),
+    elf_static_relocation_section(Section),
+    defined_symbol(Base,_,_,_,_,_,".symtab",SymIndex,Name),
+    Dest = as(as(Base,number)+Addend,address),
+    relocation(Lo,LowType,Anchor,0,AnchorIndex,Section,"RELA"),
+    (LowType = "PCREL_LO12_I"; LowType = "PCREL_LO12_S"),
+    defined_symbol(Hi,_,_,_,_,_,".symtab",AnchorIndex,Anchor),
+    instruction(Hi,4,_,"AUIPC",_,_,_,_,_,_), instruction(Lo,4,_,_,_,_,_,_,_,_),
+    (LowType = "PCREL_LO12_S", arch.memory_access("STORE",Lo,_,_,_,_,_,_,_);
+     LowType = "PCREL_LO12_I", !arch.memory_access("STORE",Lo,_,_,_,_,_,_,_)).
+
+riscv_retained_pair_conflict(Hi,Lo):-
+    riscv_retained_pair_candidate(Hi,Lo,_,Dest),
+    riscv_split_load(Hi,_,_,Other), Dest != Other.
+riscv_retained_pair_conflict(Hi,Lo):-
+    riscv_retained_pair_candidate(Hi,Lo,_,_),
+    (riscv_decoded_transfer(_,Lo); entry_point(Lo); function_symbol(Lo,_)).
+riscv_retained_pair_conflict(Hi,Lo):-
+    riscv_retained_pair_candidate(Hi,Lo,_,_),
+    relocation(Hi,"PCREL_HI20",Name,Addend,Index,_,_),
+    relocation(Hi,Type2,Name2,Addend2,Index2,_,_), !riscv_retained_noop_relocation(Type2),
+    (Type2 != "PCREL_HI20"; Name2 != Name; Addend2 != Addend; Index2 != Index).
+riscv_retained_pair_conflict(Hi,Lo):-
+    riscv_retained_pair_candidate(Hi,Lo,_,_),
+    relocation(Lo,Type,Name,Addend,Index,_,_),
+    (Type = "PCREL_LO12_I"; Type = "PCREL_LO12_S"),
+    relocation(Lo,Type2,Name2,Addend2,Index2,_,_), !riscv_retained_noop_relocation(Type2),
+    (Type2 != Type; Name2 != Name; Addend2 != Addend; Index2 != Index).
+
+riscv_retained_split_pair(Hi,Lo):-
+    riscv_retained_pair_candidate(Hi,Lo,_,_), !riscv_retained_pair_conflict(Hi,Lo).
+
+.decl riscv_emittable_split_pair(Hi:address,Lo:address)
+riscv_emittable_split_pair(Hi,Lo):-
+    riscv_split_load(Hi,Lo,_,_), !riscv_ambiguous_split_hi(Hi).
+riscv_emittable_split_pair(Hi,Lo):- riscv_retained_split_pair(Hi,Lo).

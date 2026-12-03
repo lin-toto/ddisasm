@@ -26,6 +26,8 @@
 #include <LIEF/ELF/enums.h>
 
 #include <algorithm>
+#include <array>
+#include <fstream>
 #include <sstream>
 
 // NOTE:
@@ -829,6 +831,17 @@ uint64_t ElfReader::getSymbolValue(const LIEF::ELF::Symbol &Symbol)
         // STT_TLS symbols are relative to PT_TLS segment base.
         Value = tlsBaseAddress() + Value;
     }
+    else if(!Relocatable && Symbol.shndx() > 0 && Symbol.shndx() < Elf->sections().size())
+    {
+        // Any other symbol defined in a rebased TLS section (an AArch64 mapping
+        // symbol, a section anchor) holds an address in that section.
+        const LIEF::ELF::Section &Section = Elf->sections()[Symbol.shndx()];
+        auto It = SectionRelocations.find(Section.name());
+        if(Section.has(LIEF::ELF::Section::FLAGS::TLS) && It != SectionRelocations.end())
+        {
+            Value = It->second + (Value - Section.virtual_address());
+        }
+    }
 
     return Value;
 }
@@ -958,6 +971,185 @@ void ElfReader::updateVersionMap(const LIEF::ELF::Symbol &Symbol, const std::str
     VersionMap[Version].push_back({TableName, TableIndex});
 }
 
+void ElfReader::recoverRiscvStaticSymbols()
+{
+    using Header = LIEF::ELF::Header;
+    using Section = LIEF::ELF::Section;
+    using Symbol = LIEF::ELF::Symbol;
+    if(Elf->header().machine_type() != LIEF::ELF::ARCH::RISCV
+       || Elf->header().identity_class() != Header::CLASS::ELF64
+       || Elf->header().identity_data() != Header::ELF_DATA::LSB
+       || Elf->header().file_type() != Header::FILE_TYPE::EXEC)
+        return;
+
+    std::vector<const Section*> Sections;
+    const Section* Symtab = nullptr;
+    size_t SymtabIndex = 0;
+    for(const auto& S : Elf->sections())
+    {
+        if(S.type() == Section::TYPE::SYMTAB)
+        {
+            if(Symtab)
+                throw ElfReaderException("Multiple RV64 static symbol tables");
+            Symtab = &S;
+            SymtabIndex = Sections.size();
+        }
+        Sections.push_back(&S);
+    }
+    const uint64_t Loaded = Elf->symtab_symbols().size();
+    // Leave the ordinary path entirely unchanged, including relocation facts.
+    if(!Symtab || Symtab->entry_size() != 24 || Symtab->size() / 24 <= Loaded)
+        return;
+
+    std::ifstream Input(Path, std::ios::binary), Scan(Path, std::ios::binary);
+    Input.seekg(0, std::ios::end);
+    const uint64_t FileSize = Input.tellg();
+    auto Bounds = [&](uint64_t Offset, uint64_t Size) {
+        if(Offset > FileSize || Size > FileSize - Offset)
+            throw ElfReaderException("Truncated RV64 static symbol/relocation table");
+    };
+    auto Read = [&](uint64_t Offset, char* Buffer, size_t Size) {
+        Bounds(Offset, Size);
+        Input.seekg(Offset);
+        if(!Input.read(Buffer, Size))
+            throw ElfReaderException("Cannot read RV64 static symbol evidence");
+    };
+    auto LE = [](const char* Bytes, unsigned Count) {
+        uint64_t Value = 0;
+        for(unsigned I = 0; I < Count; ++I)
+            Value |= uint64_t(static_cast<unsigned char>(Bytes[I])) << (8 * I);
+        return Value;
+    };
+    if(Symtab->size() % 24 || Symtab->link() >= Sections.size())
+        throw ElfReaderException("Invalid RV64 static symbol table");
+    const auto* Strings = Sections[Symtab->link()];
+    Bounds(Symtab->offset(), Symtab->size());
+    Bounds(Strings->offset(), Strings->size());
+    auto Name = [&](uint64_t Offset) {
+        if(Offset >= Strings->size())
+            throw ElfReaderException("Invalid RV64 static symbol name offset");
+        Input.seekg(Strings->offset() + Offset);
+        std::string Result;
+        for(; Offset < Strings->size(); ++Offset)
+        {
+            char C;
+            if(!Input.get(C))
+                break;
+            if(!C)
+                return Result;
+            Result += C;
+        }
+        throw ElfReaderException("Unterminated RV64 static symbol name");
+    };
+    auto Decode = [&](const char* Bytes) {
+        Symbol S;
+        S.name(Name(LE(Bytes, 4)));
+        S.type(static_cast<Symbol::TYPE>(LE(Bytes + 4, 1) & 15));
+        S.binding(static_cast<Symbol::BINDING>(LE(Bytes + 4, 1) >> 4));
+        S.visibility(static_cast<Symbol::VISIBILITY>(LE(Bytes + 5, 1) & 3));
+        S.shndx(LE(Bytes + 6, 2));
+        if(S.shndx() == 0xffff)
+            throw ElfReaderException("Extended section index in recovered RV64 symbol");
+        S.value(LE(Bytes + 8, 8));
+        S.size(LE(Bytes + 16, 8));
+        return S;
+    };
+    std::set<uint64_t> Needed, Addresses;
+    std::map<uint64_t, std::pair<uint64_t, uint64_t>> TargetSymbols;
+    // Read retained relocations into allocated input sections. Also retain
+    // dynamic identities solely to reject any cross-namespace collision.
+    // Debug relocations account for most entries in the large SPEC tables.
+    for(const auto* S : Sections)
+    {
+        if((S->type() != Section::TYPE::RELA && S->type() != Section::TYPE::REL)
+           || S->link() >= Sections.size())
+            continue;
+        const bool Dynamic = Sections[S->link()]->type() == Section::TYPE::DYNSYM;
+        const auto* Target = S->information() < Sections.size()
+                                 ? Sections[S->information()] : nullptr;
+        if(!Dynamic && (S->has(Section::FLAGS::ALLOC) || S->link() != SymtabIndex
+                        || !Target || !Target->has(Section::FLAGS::ALLOC)))
+            continue;
+        const size_t Width = S->type() == Section::TYPE::RELA ? 24 : 16;
+        if(S->entry_size() != Width || S->size() % Width)
+            throw ElfReaderException("Invalid RV64 retained relocation table");
+        Bounds(S->offset(), S->size());
+        Scan.seekg(S->offset());
+        std::array<char, 24> Bytes;
+        for(uint64_t Offset = 0; Offset < S->size(); Offset += Width)
+        {
+            if(!Scan.read(Bytes.data(), Width))
+                throw ElfReaderException("Cannot read RV64 retained relocation");
+            const uint64_t Info = LE(Bytes.data() + 8, 8);
+            const uint64_t Index = Info >> 32;
+            RawRelocationIdentity Identity(LE(Bytes.data(), 8), Info,
+                Width == 24 ? LE(Bytes.data() + 16, 8) : 0, Width == 24);
+            if(Dynamic)
+            {
+                DynamicRelocations.insert(Identity);
+                continue;
+            }
+            if(Index >= Symtab->size() / 24)
+                throw ElfReaderException("RV64 relocation symbol index out of range");
+            if(Index >= Loaded)
+                RetainedStaticRelocations.emplace(Identity, Target->name());
+            if(Index)
+            {
+                Needed.insert(Index);
+                auto It = TargetSymbols.find(Index);
+                if(It == TargetSymbols.end())
+                {
+                    std::array<char, 24> SymbolBytes;
+                    Read(Symtab->offset() + 24 * Index, SymbolBytes.data(), SymbolBytes.size());
+                    It = TargetSymbols.emplace(Index, std::make_pair(
+                        LE(SymbolBytes.data() + 6, 2), LE(SymbolBytes.data() + 8, 8))).first;
+                }
+                const auto [SectionIndex, Value] = It->second;
+                // Section-symbol + addend references can name a late leaf
+                // function with no relocations in its own instructions.
+                if(SectionIndex < Sections.size()
+                   && Sections[SectionIndex]->has(Section::FLAGS::EXECINSTR))
+                    Addresses.insert(Value + (Width == 24 ? LE(Bytes.data() + 16, 8) : 0));
+            }
+            if(Target->has(Section::FLAGS::EXECINSTR))
+                Addresses.insert(LE(Bytes.data(), 8));
+        }
+    }
+    auto Recover = [&](uint64_t Index, const Symbol& S) {
+        updateVersionMap(S, ".symtab", Index);
+        RecoveredStaticSymbols.emplace(Index, getSymbolKey(S, getNameAndVersionStr(S).first));
+    };
+    for(uint64_t Index : Needed)
+    {
+        std::array<char, 24> Bytes;
+        Read(Symtab->offset() + 24 * Index, Bytes.data(), Bytes.size());
+        if(Index >= Loaded)
+            Recover(Index, Decode(Bytes.data()));
+        const auto SectionIndex = LE(Bytes.data() + 6, 2);
+        if(SectionIndex < Sections.size() && Sections[SectionIndex]->has(Section::FLAGS::EXECINSTR))
+            Addresses.insert(LE(Bytes.data() + 8, 8));
+    }
+    // Stream the tail once, without retaining its millions of debug labels.
+    // Keep only FUNC/IFUNC entries enclosing a retained use or target.
+    Scan.seekg(Symtab->offset() + 24 * Loaded);
+    for(uint64_t Index = Loaded; Index < Symtab->size() / 24; ++Index)
+    {
+        std::array<char, 24> Bytes;
+        if(!Scan.read(Bytes.data(), Bytes.size()))
+            throw ElfReaderException("Cannot read RV64 enclosing function symbol");
+        const auto Type = LE(Bytes.data() + 4, 1) & 15;
+        const auto SectionIndex = LE(Bytes.data() + 6, 2);
+        if((Type != 2 && Type != 10) || Needed.count(Index)
+           || SectionIndex >= Sections.size()
+           || !Sections[SectionIndex]->has(Section::FLAGS::EXECINSTR))
+            continue;
+        const auto Begin = LE(Bytes.data() + 8, 8), Size = LE(Bytes.data() + 16, 8);
+        auto It = Addresses.lower_bound(Begin);
+        if(It != Addresses.end() && (*It == Begin || *It - Begin < Size))
+            Recover(Index, Decode(Bytes.data()));
+    }
+}
+
 void ElfReader::buildSymbols()
 {
     // If there's no existing dynamic symbols, resurrect them.
@@ -1002,6 +1194,7 @@ void ElfReader::buildSymbols()
 
     LoadSymbols(Elf->dynamic_symbols(), ".dynsym");
     LoadSymbols(Elf->symtab_symbols(), ".symtab");
+    recoverRiscvStaticSymbols();
 
     std::map<gtirb::UUID, auxdata::ElfSymbolInfo> SymbolInfo;
     std::map<gtirb::UUID, auxdata::ElfSymbolTabIdxInfo> SymbolTabIdxInfo;
@@ -1260,6 +1453,22 @@ void ElfReader::addAuxData()
             }
         }
 
+        // Retained ET_EXEC relocations can have LIEF purpose NONE. Authorize
+        // recovery by the exact raw record in a SYMTAB-linked retained table,
+        // never by purpose or a symbol index from another namespace.
+        auto Recovered = RecoveredStaticSymbols.find(Relocation.info());
+        if(Recovered != RecoveredStaticSymbols.end())
+        {
+            RawRelocationIdentity Identity(
+                Relocation.address(),
+                Relocation.r_info(Elf->header().identity_class()),
+                Relocation.is_rela() ? static_cast<uint64_t>(Relocation.addend()) : 0,
+                Relocation.is_rela());
+            if(RetainedStaticRelocations.count({Identity, SectionName})
+               && !DynamicRelocations.count(Identity))
+                SymbolName = getVersionedName(Recovered->second);
+        }
+
         std::string Type = getRelocationType(Relocation);
 
         // RELA relocations have an explicit addend field, and REL relocations store an
@@ -1295,6 +1504,9 @@ void ElfReader::addAuxData()
     }
     Module->addAuxData<gtirb::schema::ElfStaticRelocationSections>(
         std::move(StaticRelocationSections));
+    if(!RecoveredStaticSymbols.empty())
+        Module->addAuxData<gtirb::schema::RiscvRecoveredStaticSymbols>(
+            RecoveredStaticSymbols.size());
 
     std::vector<std::string> Libraries = Elf->imported_libraries();
     Module->addAuxData<gtirb::schema::Libraries>(std::move(Libraries));

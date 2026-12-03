@@ -97,12 +97,34 @@ namespace gtirb
             typedef std::set<std::string> Type;
         };
 
+        /// Number of needed static symbols recovered past LIEF's RV64 prefix.
+        struct RiscvRecoveredStaticSymbols
+        {
+            static constexpr const char* Name = "riscvRecoveredStaticSymbols";
+            typedef uint64_t Type;
+        };
+
         /// \brief Unresolved RISC-V PC-relative pairs that may not survive relayout.
         /// Entries are {original high address, original low address, reason}.
         struct RiscvUnresolvedPcrelReferences
         {
             static constexpr const char* Name = "riscvUnresolvedPcrelReferences";
             typedef std::vector<std::tuple<uint64_t, uint64_t, std::string>> Type;
+        };
+
+        /// \brief Spilled AUIPC page anchors whose LO register was proven by
+        /// the stack dataflow (set of AUIPC addresses).
+        struct RiscvDataflowPcrelAnchors
+        {
+            static constexpr const char* Name = "riscvSpilledPcrelAnchors";
+            typedef std::set<uint64_t> Type;
+        };
+
+        /// Anchor symbols whose entire emitted LO group has retained ELF proof.
+        struct RiscvRetainedPcrelAnchors
+        {
+            static constexpr const char* Name = "riscvRelocationBackedPcrelAnchors";
+            typedef std::set<gtirb::UUID> Type;
         };
 
         /// \brief Auxiliary data describing a binary's dynamic entries.

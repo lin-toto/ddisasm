@@ -12,9 +12,8 @@
 //
 // STAGING: the parent supplies riscv_outside_early_expected_next/early_next,
 // an E0 instruction graph containing decoded immediate branches, ordinary
-// sequential continuations and runtime LSDA edges. Only the parent's proven
-// dynamic exit-PLT calls omit their continuation; that same predicate marks
-// them as terminating path ends, never as a missing/unknown continuation.
+// sequential continuations and runtime LSDA edges. A PLT dispatch has no local
+// continuation. A proven dynamic exit call also marks a terminating path end.
 // It must not contain this file's exported targets or use full outside_next.
 // Only riscv_outside_table_target is added to the parent's later full graph.
 //
