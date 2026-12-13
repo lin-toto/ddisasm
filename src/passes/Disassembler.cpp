@@ -667,18 +667,18 @@ void expandSymbolForwarding(gtirb::Module &Module, souffle::SouffleProgram &Prog
         gtirb::Addr Ea;
         std::string Name;
         Output >> Ea >> Name;
-        // the inference of plt_block guarantees that there is at most one
-        // destination symbol for each source
+        // plt_block identifies a dynamic binding by name. A static symbol
+        // table may also contain LOCAL definitions with that name (e.g. a
+        // bundled legacy implementation). These are not PLT destinations.
+        // Select the public binding once; iterating every namesake makes the
+        // final forwarding edge depend on symbol iteration order.
         auto FoundSrc = Module.findSymbols(Ea);
-        auto FoundDest = Module.findSymbols(Name);
+        gtirb::Symbol *Dest = findFirstSymbol(Module, Name, true);
         for(gtirb::Symbol &Src : FoundSrc)
         {
             if(InstructionAnchors.count(Src.getUUID()))
                 continue;
-            for(gtirb::Symbol &Dest : FoundDest)
-            {
-                (*SymbolForwarding)[Src.getUUID()] = Dest.getUUID();
-            }
+            (*SymbolForwarding)[Src.getUUID()] = Dest->getUUID();
         }
     }
     for(auto &Output : *Program.getRelation("got_reference"))
