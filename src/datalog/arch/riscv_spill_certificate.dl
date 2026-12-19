@@ -187,7 +187,10 @@ riscv_spill_tracked_slot(Hi,Off):- riscv_spill_sv(Hi,Off,_).
 riscv_spill_cert_entry(Hi,Beg):- riscv_spill_cert_fde(Hi,Beg,_), code(Beg).
 riscv_spill_cert_entry(Hi,EA):-
     riscv_spill_in_fde(Hi,EA), riscv_outside_next(Prev,EA), !riscv_spill_in_fde(Hi,Prev).
-riscv_spill_cert_entry(Hi,EA):- riscv_spill_in_fde(Hi,EA), !riscv_outside_next(_,EA).
+riscv_spill_cert_entry(Hi,EA):- riscv_spill_in_fde(Hi,EA), !riscv_spill_has_pred(Hi,EA).
+// Predecessors on the graph the walks use (opt-in table edges included).
+.decl riscv_spill_has_pred(Hi:address,EA:address)
+riscv_spill_has_pred(Hi,EA):- riscv_spill_next(Hi,Prev,EA), riscv_spill_in_fde(Hi,Prev).
 
 // NV/NS: may hold a value other than the page.
 .decl riscv_spill_nv(Hi:address,EA:address,Reg:register)
