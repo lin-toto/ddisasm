@@ -361,6 +361,7 @@ riscv_spill_cert_excluded(Hi,Lo):-
 .decl riscv_spill_cert_effective(Hi:address)
 riscv_spill_cert_effective(Hi):- riscv_spill_cert_excluded(Hi,_).
 riscv_spill_cert_effective(Hi):- riscv_spill_certified(Hi), riscv_outside_legacy_raw_hi_escape(Hi,_,_).
+riscv_spill_cert_effective(Hi):- riscv_spill_certified(Hi), riscv_spill_offset_only(Hi,_,_).
 riscv_spill_cert_optin(Hi,EA,"frame address above spilled AUIPC slot"):-
     riscv_spill_cert_effective(Hi), riscv_spill_frame_above(Hi,_,_),
     EA = min E : { riscv_spill_frame_above(Hi,E,_) }.
