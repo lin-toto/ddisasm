@@ -273,6 +273,11 @@ riscv_spill_cert_fail(Hi,Lo,"low half may see another value"):-
     riscv_spill_lo(Hi,Lo,Reg,_), riscv_spill_nv(Hi,Lo,Reg).
 riscv_spill_cert_fail(Hi,Lo,"low half not recognised as a split pair"):-
     riscv_spill_lo(Hi,Lo,_,Dest), !riscv_split_load(Hi,Lo,_,Dest).
+// Exclusion may only drop offset-matched reload candidates: a pair that the
+// register def-use itself links to this AUIPC must be a certified low half.
+riscv_spill_cert_fail(Hi,Lo,"register-paired low half not certified"):-
+    riscv_spill_cert_seed(Hi,_,_,_,_), riscv_split_load(Hi,Lo,_,_),
+    riscv_auipc_split_use(Hi,_,Lo), !riscv_spill_lo(Hi,Lo,_,_).
 riscv_spill_cert_fail(Hi,Lo,"low halves complete different addresses"):-
     riscv_spill_lo(Hi,Lo,_,Dest1), riscv_spill_lo(Hi,_,_,Dest2), Dest1 != Dest2.
 // Slot reads other than an exact 8-byte integer reload.
@@ -351,10 +356,17 @@ riscv_spill_cert_excluded(Hi,Lo):-
 
 // Opt-in evidence, reported through the existing legacy-override warning.
 .decl riscv_spill_cert_optin(Hi:address,EA:address,Reason:symbol)
+// Reported only where the certificate changes the output (it excludes a row or
+// waives a raw-upper veto), with the lowest-addressed assumption site.
+.decl riscv_spill_cert_effective(Hi:address)
+riscv_spill_cert_effective(Hi):- riscv_spill_cert_excluded(Hi,_).
+riscv_spill_cert_effective(Hi):- riscv_spill_certified(Hi), riscv_outside_legacy_raw_hi_escape(Hi,_,_).
 riscv_spill_cert_optin(Hi,EA,"frame address above spilled AUIPC slot"):-
-    riscv_spill_certified(Hi), riscv_spill_frame_above(Hi,EA,_).
+    riscv_spill_cert_effective(Hi), riscv_spill_frame_above(Hi,_,_),
+    EA = min E : { riscv_spill_frame_above(Hi,E,_) }.
 riscv_spill_cert_optin(Hi,EA,"unproved jump table in spilled AUIPC function"):-
-    riscv_spill_certified(Hi), riscv_spill_in_fde(Hi,EA), riscv_spill_heuristic_table_jump(EA).
+    riscv_spill_cert_effective(Hi), riscv_spill_in_fde(Hi,_), riscv_spill_heuristic_table_jump(_),
+    EA = min E : { riscv_spill_in_fde(Hi,E), riscv_spill_heuristic_table_jump(E) }.
 
 // Like the legacy lower exemption: a certified low half names an address inside
 // an ordinary loaded section (inclusive end), never TLS or past the image.
