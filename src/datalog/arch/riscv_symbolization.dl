@@ -1591,8 +1591,8 @@ riscv_legacy_override_warning(Hi,Lo,EA,Reason):-
     (final_code_in_refined_block(Hi,_); final_code_in_refined_block(Lo,_)),
     riscv_outside_legacy_raw_hi_escape(Hi,EA,Reason).
 // Spill certificates that relied on --allow-ambiguous-data-pointers.
-riscv_legacy_override_warning(Hi,Lo,EA,"frame address above spilled AUIPC slot"):-
-    riscv_spill_cert_optin(Hi,EA), riscv_spill_cert_lo(Hi,Lo).
+riscv_legacy_override_warning(Hi,Lo,EA,Reason):-
+    riscv_spill_cert_optin(Hi,EA,Reason), riscv_spill_cert_lo(Hi,Lo).
 
 // One physical HI is one relocation group. A genuine operand conflict on
 // one member cannot leave another inferred member relocating that same HI.

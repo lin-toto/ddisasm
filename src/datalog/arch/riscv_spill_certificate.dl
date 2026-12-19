@@ -136,6 +136,16 @@ riscv_spill_slot_kill(Hi,EA,Off):-
 riscv_spill_next(Hi,EA,Next):-
     riscv_spill_in_fde(Hi,EA), riscv_outside_next(EA,Next),
     (riscv_spill_in_fde(Hi,Next); !arch.call(EA,_)).
+// Opt-in only: DDisasm's own (unproved) jump-table targets complete a
+// register jump that the independent table proof did not certify.
+riscv_spill_next(Hi,EA,Next):-
+    option("allow-ambiguous-data-pointers"),
+    riscv_spill_in_fde(Hi,EA), riscv_spill_heuristic_table_jump(EA), jump_table_target(EA,Next).
+.decl riscv_spill_heuristic_table_jump(EA:address)
+riscv_spill_heuristic_table_jump(EA):-
+    riscv_spill_cert_enabled(), arch.jump(EA), !arch.return(EA), code(EA),
+    !riscv_outside_direct_jump(EA,_), !riscv_outside_table_target(EA,_),
+    jump_table_target(EA,_).
 
 // PV: Reg may hold Hi's page before EA. SV: slot [SP,Off] may hold it.
 .decl riscv_spill_pv(Hi:address,EA:address,Reg:register)
@@ -235,7 +245,22 @@ riscv_spill_cert_fail(Hi,EA,"page register has an unclassified use"):-
     basic_reg_def_use.used(EA,Reg,_), !riscv_spill_classified_use(Hi,EA,Reg).
 riscv_spill_cert_fail(Hi,EA,"page may be a call argument"):-
     riscv_spill_pv(Hi,EA,Reg), riscv_spill_in_fde(Hi,EA),
-    arch.call(EA,_), arch.lra_argument_register(Reg).
+    arch.call(EA,_), arch.lra_argument_register(Reg),
+    !riscv_spill_call_nonuse(EA,Reg).
+
+// A proved PLT import with a fixed C prototype reads only its first Arity
+// integer argument registers (the list used by the legacy raw-upper rules).
+.decl riscv_spill_call_nonuse(Call:address,Reg:register)
+riscv_spill_call_nonuse(Call,Reg):-
+    riscv_spill_cert_enabled(),
+    (riscv_outside_direct_call(Call,Target);
+     riscv_outside_far_control_target(Call,Target), arch.call(Call,_)),
+    plt_block(Target,Import),
+    symbol(_,_,"FUNC",_,_,0,".dynsym",_,Import),
+    riscv_legacy_import_arity(Name,Arity),
+    (Import = Name; match(cat(Name,"@(GLIBC_[0-9.]+|[0-9]+)"),Import)),
+    arch.lra_argument_register(Reg), arch.lra_register(Reg,Index,_),
+    arch.lra_register("A0",First,_), Index >= First + Arity.
 riscv_spill_cert_fail(Hi,EA,"page may be returned"):-
     riscv_spill_pv(Hi,EA,Reg), riscv_spill_in_fde(Hi,EA),
     arch.return(EA), arch.lra_return_register(Reg).
@@ -268,7 +293,8 @@ riscv_spill_cert_fail(Hi,EA,"page slot live at an SP decrement"):-
 // an instruction without successors that is not a return or a decoded call.
 riscv_spill_cert_fail(Hi,EA,"register jump without certified targets"):-
     riscv_spill_in_fde(Hi,EA), arch.jump(EA), !arch.return(EA),
-    !riscv_outside_direct_jump(EA,_), !riscv_outside_table_target(EA,_).
+    !riscv_outside_direct_jump(EA,_), !riscv_outside_table_target(EA,_),
+    (!option("allow-ambiguous-data-pointers"); !riscv_spill_heuristic_table_jump(EA)).
 // Values that leave the FDE. A direct tail jump to a function start carries
 // only registers the callee cannot read as arguments; anything else fails.
 riscv_spill_cert_fail(Hi,Next,"page leaves the FDE"):-
@@ -324,8 +350,11 @@ riscv_spill_cert_excluded(Hi,Lo):-
     riscv_spill_certified(Hi), riscv_split_load(Hi,Lo,_,_), !riscv_spill_cert_lo(Hi,Lo).
 
 // Opt-in evidence, reported through the existing legacy-override warning.
-.decl riscv_spill_cert_optin(Hi:address,EA:address)
-riscv_spill_cert_optin(Hi,EA):- riscv_spill_certified(Hi), riscv_spill_frame_above(Hi,EA,_).
+.decl riscv_spill_cert_optin(Hi:address,EA:address,Reason:symbol)
+riscv_spill_cert_optin(Hi,EA,"frame address above spilled AUIPC slot"):-
+    riscv_spill_certified(Hi), riscv_spill_frame_above(Hi,EA,_).
+riscv_spill_cert_optin(Hi,EA,"unproved jump table in spilled AUIPC function"):-
+    riscv_spill_certified(Hi), riscv_spill_in_fde(Hi,EA), riscv_spill_heuristic_table_jump(EA).
 
 // Like the legacy lower exemption: a certified low half names an address inside
 // an ordinary loaded section (inclusive end), never TLS or past the image.
