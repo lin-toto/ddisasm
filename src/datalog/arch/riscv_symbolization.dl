@@ -754,7 +754,9 @@ riscv_spill_offset_only(EAHi,EALo,EARead):-
     arch.memory_access("LOAD",EARead,_,_,LoadReg,LoadBase,"NONE",_,LoadPos),
     LoadVar = [LoadBase,LoadPos], LoadReg != "ZERO",
     EARead >= Beg, EARead < End,
-    StoreVar = [_StoreBase,StorePos], StorePos = LoadPos,
+    // Same base register as the spill: a load at the same offset from another
+    // register (for example a list node in S0) is no evidence of a reload.
+    StoreVar = [StoreBase,StorePos], StorePos = LoadPos, StoreBase = LoadBase,
     !stack_def_use.def_used(EAStore,StoreVar,EARead,LoadVar,_),
     riscv_reload_value(EARead,LoadReg,LowReg,LowDef),
     (
