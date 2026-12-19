@@ -636,12 +636,11 @@ riscv_spilled_split_candidate(EAHi,EALo,IndexLo,Dest,EAStore,EARead,LoadVar):-
     LoadVar = [LoadBase,LoadPos],
     LoadReg != "ZERO",
     EARead >= Beg, EARead < End,
-    StoreVar = [_StoreBase,StorePos],
-    (
-        stack_def_use.def_used(EAStore,StoreVar,EARead,LoadVar,_)
-        ;
-        StorePos = LoadPos
-    ),
+    StoreVar = [_StoreBase,_StorePos],
+    // Pair only reloads that stack def-use links to this spill. A reload that
+    // merely shares the SP offset may belong to a recoloured slot; it is checked
+    // by riscv_spill_offset_only below (refused unless the certificate holds).
+    stack_def_use.def_used(EAStore,StoreVar,EARead,LoadVar,_),
     riscv_reload_value(EARead,LoadReg,LowReg,LowDef),
     (
         arch.memory_access("LOAD",EALo,IndexLo,_,_,LowReg,"NONE",_,Offset)
@@ -743,6 +742,41 @@ riscv_spilled_auipc_escape(EAHi,EALo,Reason):-
         !symbolic_expr(EALo,_,_,_), !symbol_minus_symbol(EALo,_,_,_,_,_)
     ),
     Reason = "spilled AUIPC pair remained numeric".
+
+// The former offset-only reload match, kept as a refusal input only (it is
+// computed after split-load pairing, so it may negate stack def-use): a same-FDE
+// reload at the spill offset that stack def-use does not link, whose value
+// reaches a memory access. Refuse unless the spill certificate holds, which
+// accounts for every read of the slot on the complete graph.
+.decl riscv_spill_offset_only(EAHi:address,EALo:address,EARead:address)
+riscv_spill_offset_only(EAHi,EALo,EARead):-
+    riscv_spill_function(EAHi,EAStore,Beg,End,StoreVar),
+    arch.memory_access("LOAD",EARead,_,_,LoadReg,LoadBase,"NONE",_,LoadPos),
+    LoadVar = [LoadBase,LoadPos], LoadReg != "ZERO",
+    EARead >= Beg, EARead < End,
+    StoreVar = [_StoreBase,StorePos], StorePos = LoadPos,
+    !stack_def_use.def_used(EAStore,StoreVar,EARead,LoadVar,_),
+    riscv_reload_value(EARead,LoadReg,LowReg,LowDef),
+    (
+        arch.memory_access("LOAD",EALo,_,_,_,LowReg,"NONE",_,Offset)
+        ;
+        arch.memory_access("STORE",EALo,_,_,_,LowReg,"NONE",_,Offset)
+    ),
+    reg_def_use.def_used(LowDef,LowReg,EALo,_),
+    // The same destination filter the former pairing applied.
+    riscv_auipc(EAHi,_,Base), Dest = as(as(Base,number)+Offset,address),
+    (
+        code(Dest)
+        ;
+        data_segment(DBeg,DEnd), Dest >= DBeg, Dest <= DEnd
+        ;
+        symbol(Dest,_,_,_,_,_,_,_,_), Dest != 0
+        ;
+        bss_section_limits(DBeg,DEnd), Dest >= DBeg, Dest <= DEnd
+    ).
+riscv_spilled_auipc_escape(EAHi,EALo,"offset-only reload of a spilled AUIPC slot not proven"):-
+    riscv_spill_offset_only(EAHi,EALo,_), !riscv_spill_certified(EAHi),
+    !riscv_split_load(EAHi,EALo,_,_).
 
 // Fail-safe for the certificate: every certified low half and its AUIPC must
 // carry an expression; otherwise refuse (never a silent numeric operand).
