@@ -366,14 +366,16 @@ riscv_auipc_split_use(EAHi,Reg,EALo):-
 
 riscv_ambiguous_split_hi(EAHi):-
     riscv_split_load(EAHi,EALo,_,_),
-    riscv_auipc_ambiguous_use(EAHi,_,EALo).
+    riscv_auipc_ambiguous_use(EAHi,_,EALo),
+    !riscv_spill_certified(EAHi).
 
 // One HI relocation cannot describe two distinct completed addresses when
 // every LO names that same HI. Such consumers need a separate normalization.
 riscv_ambiguous_split_hi(EAHi):-
     riscv_split_load(EAHi,_,_,Dest1),
     riscv_split_load(EAHi,_,_,Dest2),
-    Dest1 != Dest2.
+    Dest1 != Dest2,
+    !riscv_spill_certified(EAHi).
 
 // Preserve ambiguity as a diagnostic when final symbolization leaves either
 // endpoint numeric. Explicit relocations may already resolve both endpoints.
@@ -718,7 +720,8 @@ riscv_spilled_auipc_ambiguous_use(EAHi,EAStore,EALo):-
 
 riscv_ambiguous_split_hi(EAHi):-
     riscv_split_load(EAHi,EALo,_,_),
-    riscv_spilled_auipc_ambiguous_use(EAHi,_,EALo).
+    riscv_spilled_auipc_ambiguous_use(EAHi,_,EALo),
+    !riscv_spill_certified(EAHi).
 
 // Fail-safe: a spilled AUIPC still reaches a data access but neither endpoint
 // carries a symbolic expression. This must refuse the lift (checked in C++),
@@ -731,6 +734,7 @@ riscv_ambiguous_split_hi(EAHi):-
 // that the symbolizer still left numeric.
 riscv_spilled_auipc_escape(EAHi,EALo,Reason):-
     riscv_spilled_split_candidate(EAHi,EALo,_,_,_,_,_),
+    !riscv_spill_cert_excluded(EAHi,EALo),
     !riscv_spilled_auipc_ambiguous_use(EAHi,_,EALo),
     !riscv_ambiguous_split_hi(EAHi),
     (
@@ -739,6 +743,16 @@ riscv_spilled_auipc_escape(EAHi,EALo,Reason):-
         !symbolic_expr(EALo,_,_,_), !symbol_minus_symbol(EALo,_,_,_,_,_)
     ),
     Reason = "spilled AUIPC pair remained numeric".
+
+// Fail-safe for the certificate: every certified low half and its AUIPC must
+// carry an expression; otherwise refuse (never a silent numeric operand).
+riscv_spilled_auipc_escape(EAHi,EALo,"certified spilled AUIPC pair remained numeric"):-
+    riscv_spill_cert_lo(EAHi,EALo),
+    (
+        !symbolic_expr(EAHi,_,_,_), !symbol_minus_symbol(EAHi,_,_,_,_,_)
+        ;
+        !symbolic_expr(EALo,_,_,_), !symbol_minus_symbol(EALo,_,_,_,_,_)
+    ).
 
 .decl riscv_absolute_split_load(EAHi:address,EALo:address,IndexLo:operand_index,Dest:address)
 
@@ -1413,7 +1427,9 @@ riscv_outside_legacy_raw_hi_escape(Hi,EA,"raw HI returned to caller"):-
     riscv_outside_near_upper(Hi,Reg,_), riscv_outside_upper_walk(Hi,EA,Reg),
     arch.return(EA), arch.lra_return_register(Reg).
 riscv_outside_uncertain_legacy_upper(Hi):-
-    riscv_outside_legacy_raw_hi_escape(Hi,_,_).
+    riscv_outside_legacy_raw_hi_escape(Hi,_,_),
+    // The spill certificate accounts for every use of the raw page.
+    !riscv_spill_certified(Hi).
 riscv_outside_legacy_pair_blocked(Hi,Lo):-
     riscv_outside_uncertain_legacy_upper(Hi), riscv_outside_legacy_pair(Hi,Lo),
     !riscv_legacy_override_upper(Hi).
@@ -1574,6 +1590,9 @@ riscv_legacy_override_warning(Hi,Lo,EA,Reason):-
     riscv_legacy_exported_operand(Hi), riscv_legacy_exported_operand(Lo),
     (final_code_in_refined_block(Hi,_); final_code_in_refined_block(Lo,_)),
     riscv_outside_legacy_raw_hi_escape(Hi,EA,Reason).
+// Spill certificates that relied on --allow-ambiguous-data-pointers.
+riscv_legacy_override_warning(Hi,Lo,EA,"frame address above spilled AUIPC slot"):-
+    riscv_spill_cert_optin(Hi,EA), riscv_spill_cert_lo(Hi,Lo).
 
 // One physical HI is one relocation group. A genuine operand conflict on
 // one member cannot leave another inferred member relocating that same HI.
@@ -2355,6 +2374,7 @@ symbolic_expr_from_relocation(EA,Size,"",0,Dest):-
 
 // Outside-section biased bases require a complete, independent use proof.
 #include "riscv_outside_section.dl"
+#include "riscv_spill_certificate.dl"
 
 #include "riscv_retained_evidence.dl"
 

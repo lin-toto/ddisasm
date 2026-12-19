@@ -1,0 +1,337 @@
+//===- riscv_spill_certificate.dl --------------------------*- datalog -*-===//
+//
+// Copyright (C) 2026 GrammaTech, Inc.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Completeness certificate for an AUIPC page that the register allocator keeps
+// in a stack slot:
+//
+//     auipc rd, %pcrel_hi(sym)       sd rd, off(sp)   ...   ld rx, off(sp)
+//     ld/sd/addi ..., %pcrel_lo(.L)(rd or rx)
+//
+// The spill/reload rules in riscv_symbolization.dl find such pairs through
+// reg_def_use/stack_def_use, which are underapproximations. They are a trigger
+// only. For each spilled AUIPC this file re-derives, on the complete forward
+// instruction graph of riscv_outside_section.dl, every register and every
+// stack slot that may hold the raw page, every consumer of those values, and
+// every other value that may reach the same consumers:
+//
+//   PV/SV  may-walks: register / exact 8-byte SP slot may hold the page.
+//   NV/NS  may-walks: register / slot may hold some other value (any other
+//          definition, a call clobber, an overlapping store, function entry).
+//
+// A consumer is a low half only if its base register holds the page on every
+// path (PV and not NV). Every other read of a page-carrying register or slot
+// is an escape and fails the certificate, as do incomplete graphs (register
+// jumps without certified targets), values leaving the FDE, partial slot
+// reads, and frame addresses that could alias the slot. A certified AUIPC
+// replaces both the offset-only reload match (no false "multiple completed
+// addresses" from a recoloured slot) and the raw-upper escape veto at the
+// spill store. Anything not certified keeps the existing behaviour.
+//
+// Codegen/ABI assumptions (documented, not inferred): a callee reads the
+// caller's frame only through pointers derived from SP or through its own
+// stack-argument area, and callee-saved registers survive calls. Under
+// --allow-ambiguous-data-pointers one further assumption is accepted and
+// reported: SP-derived addresses that are materialised in the function all
+// lie above the spill slot, so those frame objects cannot cover it.
+
+.decl riscv_spill_cert_enabled()
+riscv_spill_cert_enabled():- riscv_auipc_spill(_,_,_,_).
+
+// Callee-saved integer registers of the RISC-V psABI.
+.decl riscv_spill_callee_saved(Reg:register)
+riscv_spill_callee_saved("SP").
+riscv_spill_callee_saved("GP").
+riscv_spill_callee_saved("TP").
+riscv_spill_callee_saved("S0").
+riscv_spill_callee_saved("S1").
+riscv_spill_callee_saved("S2").
+riscv_spill_callee_saved("S3").
+riscv_spill_callee_saved("S4").
+riscv_spill_callee_saved("S5").
+riscv_spill_callee_saved("S6").
+riscv_spill_callee_saved("S7").
+riscv_spill_callee_saved("S8").
+riscv_spill_callee_saved("S9").
+riscv_spill_callee_saved("S10").
+riscv_spill_callee_saved("S11").
+
+// Seeds: the reg_def_use spill recognition only selects which AUIPCs to check.
+.decl riscv_spill_cert_seed(Hi:address,Reg:register,Base:address,Beg:address,End:address)
+riscv_spill_cert_seed(Hi,Reg,Base,Beg,End):-
+    riscv_auipc_spill(Hi,_,_,_), riscv_auipc(Hi,Reg,Base), code(Hi),
+    fde_addresses(Beg,End), Beg <= Hi, Hi < End,
+    !arch.stack_pointer(Reg), Reg != "ZERO", Reg != "GP", Reg != "TP".
+
+.decl riscv_spill_cert_fde(Hi:address,Beg:address,End:address)
+riscv_spill_cert_fde(Hi,Beg,End):- riscv_spill_cert_seed(Hi,_,_,Beg,End).
+
+.decl riscv_spill_cert_fail(Hi:address,EA:address,Reason:symbol)
+.output riscv_spill_cert_fail
+
+riscv_spill_cert_fail(Hi,Hi,"several FDEs contain the AUIPC"):-
+    riscv_spill_cert_fde(Hi,Beg1,_), riscv_spill_cert_fde(Hi,Beg2,_), Beg1 != Beg2.
+
+// Decoded memory operands with their access width (base register only).
+.decl riscv_spill_mem(EA:address,Kind:symbol,Value:register,Base:reg_nullable,
+                      Disp:number,Width:unsigned)
+riscv_spill_mem(EA,Kind,Value,Base,Disp,Width):-
+    riscv_spill_cert_enabled(), code(EA),
+    instruction_get_operation(EA,Operation), riscv_outside_memory_operation(Operation),
+    arch.memory_access(Kind,EA,SrcOp,DstOp,Value,Base,"NONE",_,Disp),
+    (Kind = "LOAD", MemIndex = SrcOp; Kind = "STORE", MemIndex = DstOp),
+    instruction_memory_access_size(EA,MemIndex,Width), Width > 0, Width <= 8.
+
+// Full 8-byte integer spill/reload of an SP slot.
+.decl riscv_spill_store8(EA:address,Reg:register,Off:number)
+riscv_spill_store8(EA,Reg,Off):-
+    riscv_spill_mem(EA,"STORE",Reg,"SP",Off,8),
+    instruction_get_operation(EA,Operation),
+    (Operation = "SD"; Operation = "C.SDSP"; Operation = "C.SD").
+.decl riscv_spill_load8(EA:address,Reg:register,Off:number)
+riscv_spill_load8(EA,Reg,Off):-
+    riscv_spill_mem(EA,"LOAD",Reg,"SP",Off,8), Reg != "ZERO",
+    instruction_get_operation(EA,Operation),
+    (Operation = "LD"; Operation = "C.LDSP"; Operation = "C.LD").
+
+// Register copies (mv / addi rd,rs,0), as in riscv_upper_value.
+.decl riscv_spill_copy(EA:address,Dst:register,Src:register)
+riscv_spill_copy(EA,Dst,Src):-
+    riscv_spill_cert_enabled(),
+    arch.move_reg_reg(EA,Dst,Src),
+    instruction_get_operation(EA,Operation), (Operation = "MV"; Operation = "C.MV"),
+    Dst != "ZERO".
+riscv_spill_copy(EA,Dst,Src):-
+    riscv_spill_cert_enabled(),
+    arch.reg_arithmetic_operation(EA,Dst,Src,1,0),
+    instruction_get_operation(EA,"ADDI"), Dst != "ZERO", Src != "SP".
+
+.decl riscv_spill_in_fde(Hi:address,EA:address)
+riscv_spill_in_fde(Hi,EA):-
+    riscv_spill_cert_fde(Hi,Beg,End), code(EA), Beg <= EA, EA < End.
+
+// Every SP-based slot offset that a spill seed may use. Any overlapping store
+// may change the slot (NS below); only a full 8-byte store of the same slot or
+// an SP write ends the old value. A partial store keeps the old bytes live.
+.decl riscv_spill_cert_off(Hi:address,Off:number)
+riscv_spill_cert_off(Hi,Off):-
+    riscv_spill_in_fde(Hi,EA), riscv_spill_store8(EA,_,Off).
+.decl riscv_spill_slot_store(Hi:address,EA:address,Off:number)
+riscv_spill_slot_store(Hi,EA,Off):-
+    riscv_spill_cert_off(Hi,Off), riscv_spill_in_fde(Hi,EA),
+    riscv_spill_mem(EA,"STORE",_,"SP",Other,Width),
+    Other < Off+8, Off < Other+as(Width,number).
+.decl riscv_spill_slot_kill(Hi:address,EA:address,Off:number)
+riscv_spill_slot_kill(Hi,EA,Off):-
+    riscv_spill_cert_off(Hi,Off), riscv_spill_in_fde(Hi,EA),
+    riscv_spill_mem(EA,"STORE",_,"SP",Off,8).
+riscv_spill_slot_kill(Hi,EA,Off):-
+    riscv_spill_cert_off(Hi,Off), riscv_spill_in_fde(Hi,EA), riscv_outside_kill(EA,"SP").
+
+// Successors used by the walks. A call whose fall-through leaves the FDE is a
+// call the compiler emitted as non-returning (nothing of the function follows
+// it); its fall-through is not a continuation of this function.
+.decl riscv_spill_next(Hi:address,EA:address,Next:address)
+riscv_spill_next(Hi,EA,Next):-
+    riscv_spill_in_fde(Hi,EA), riscv_outside_next(EA,Next),
+    (riscv_spill_in_fde(Hi,Next); !arch.call(EA,_)).
+
+// PV: Reg may hold Hi's page before EA. SV: slot [SP,Off] may hold it.
+.decl riscv_spill_pv(Hi:address,EA:address,Reg:register)
+.decl riscv_spill_sv(Hi:address,Off:number,EA:address)
+riscv_spill_pv(Hi,Next,Reg):-
+    riscv_spill_cert_seed(Hi,Reg,_,_,_), riscv_spill_next(Hi,Hi,Next).
+riscv_spill_pv(Hi,Next,Reg):-
+    riscv_spill_pv(Hi,EA,Reg), riscv_spill_in_fde(Hi,EA),
+    !riscv_outside_kill(EA,Reg), riscv_spill_next(Hi,EA,Next).
+riscv_spill_pv(Hi,Next,Dst):-
+    riscv_spill_pv(Hi,EA,Src), riscv_spill_in_fde(Hi,EA),
+    riscv_spill_copy(EA,Dst,Src), riscv_spill_next(Hi,EA,Next).
+riscv_spill_pv(Hi,Next,Dst):-
+    riscv_spill_sv(Hi,Off,EA), riscv_spill_in_fde(Hi,EA),
+    riscv_spill_load8(EA,Dst,Off), riscv_spill_next(Hi,EA,Next).
+riscv_spill_sv(Hi,Off,Next):-
+    riscv_spill_pv(Hi,EA,Reg), riscv_spill_in_fde(Hi,EA),
+    riscv_spill_store8(EA,Reg,Off), riscv_spill_next(Hi,EA,Next).
+riscv_spill_sv(Hi,Off,Next):-
+    riscv_spill_sv(Hi,Off,EA), riscv_spill_in_fde(Hi,EA),
+    !riscv_spill_slot_kill(Hi,EA,Off), riscv_spill_next(Hi,EA,Next).
+
+// Definitions that may produce the page (validated by NV/NS below).
+.decl riscv_spill_pdef(Hi:address,EA:address,Reg:register)
+riscv_spill_pdef(Hi,Hi,Reg):- riscv_spill_cert_seed(Hi,Reg,_,_,_).
+riscv_spill_pdef(Hi,EA,Dst):- riscv_spill_pv(Hi,EA,Src), riscv_spill_copy(EA,Dst,Src).
+riscv_spill_pdef(Hi,EA,Dst):- riscv_spill_sv(Hi,Off,EA), riscv_spill_load8(EA,Dst,Off).
+.decl riscv_spill_pstore(Hi:address,EA:address,Off:number,Reg:register)
+riscv_spill_pstore(Hi,EA,Off,Reg):- riscv_spill_pv(Hi,EA,Reg), riscv_spill_store8(EA,Reg,Off).
+
+.decl riscv_spill_tracked(Hi:address,Reg:register)
+riscv_spill_tracked(Hi,Reg):- riscv_spill_pv(Hi,_,Reg).
+.decl riscv_spill_tracked_slot(Hi:address,Off:number)
+riscv_spill_tracked_slot(Hi,Off):- riscv_spill_sv(Hi,Off,_).
+
+// Unknown inputs to the FDE: its start, any node entered from outside it, and
+// any node without a graph predecessor.
+.decl riscv_spill_cert_entry(Hi:address,EA:address)
+riscv_spill_cert_entry(Hi,Beg):- riscv_spill_cert_fde(Hi,Beg,_), code(Beg).
+riscv_spill_cert_entry(Hi,EA):-
+    riscv_spill_in_fde(Hi,EA), riscv_outside_next(Prev,EA), !riscv_spill_in_fde(Hi,Prev).
+riscv_spill_cert_entry(Hi,EA):- riscv_spill_in_fde(Hi,EA), !riscv_outside_next(_,EA).
+
+// NV/NS: may hold a value other than the page.
+.decl riscv_spill_nv(Hi:address,EA:address,Reg:register)
+.decl riscv_spill_ns(Hi:address,Off:number,EA:address)
+riscv_spill_nv(Hi,EA,Reg):- riscv_spill_tracked(Hi,Reg), riscv_spill_cert_entry(Hi,EA).
+riscv_spill_nv(Hi,Next,Reg):-
+    riscv_spill_tracked(Hi,Reg), riscv_spill_in_fde(Hi,EA),
+    riscv_outside_kill(EA,Reg), !riscv_spill_pdef(Hi,EA,Reg), riscv_spill_next(Hi,EA,Next).
+riscv_spill_nv(Hi,Next,Reg):-
+    riscv_spill_tracked(Hi,Reg), !riscv_spill_callee_saved(Reg),
+    riscv_spill_in_fde(Hi,EA), arch.call(EA,_), riscv_spill_next(Hi,EA,Next).
+riscv_spill_nv(Hi,Next,Dst):-
+    riscv_spill_nv(Hi,EA,Src), riscv_spill_in_fde(Hi,EA),
+    riscv_spill_copy(EA,Dst,Src), riscv_spill_next(Hi,EA,Next).
+riscv_spill_nv(Hi,Next,Dst):-
+    riscv_spill_ns(Hi,Off,EA), riscv_spill_in_fde(Hi,EA),
+    riscv_spill_load8(EA,Dst,Off), riscv_spill_next(Hi,EA,Next).
+riscv_spill_nv(Hi,Next,Reg):-
+    riscv_spill_nv(Hi,EA,Reg), riscv_spill_in_fde(Hi,EA),
+    !riscv_outside_kill(EA,Reg), riscv_spill_next(Hi,EA,Next).
+riscv_spill_ns(Hi,Off,EA):- riscv_spill_tracked_slot(Hi,Off), riscv_spill_cert_entry(Hi,EA).
+riscv_spill_ns(Hi,Off,Next):-
+    riscv_spill_tracked_slot(Hi,Off), riscv_spill_slot_store(Hi,EA,Off),
+    !riscv_spill_pstore(Hi,EA,Off,_), riscv_spill_next(Hi,EA,Next).
+riscv_spill_ns(Hi,Off,Next):-
+    riscv_spill_pstore(Hi,EA,Off,Reg), riscv_spill_nv(Hi,EA,Reg),
+    riscv_spill_next(Hi,EA,Next).
+riscv_spill_ns(Hi,Off,Next):-
+    riscv_spill_ns(Hi,Off,EA), riscv_spill_in_fde(Hi,EA),
+    !riscv_spill_slot_kill(Hi,EA,Off), riscv_spill_next(Hi,EA,Next).
+
+// Consumers of a register that may hold the page.
+.decl riscv_spill_lo(Hi:address,Lo:address,Reg:register,Dest:address)
+riscv_spill_lo(Hi,Lo,Reg,Dest):-
+    riscv_spill_pv(Hi,Lo,Reg), riscv_spill_in_fde(Hi,Lo),
+    riscv_spill_mem(Lo,Kind,Value,Reg,Disp,_),
+    (Kind = "LOAD"; Kind = "STORE", Value != Reg),
+    riscv_spill_cert_seed(Hi,_,Base,_,_),
+    Dest = as(as(Base,number)+Disp,address).
+riscv_spill_lo(Hi,Lo,Reg,Dest):-
+    riscv_spill_pv(Hi,Lo,Reg), riscv_spill_in_fde(Hi,Lo),
+    instruction_get_operation(Lo,"ADDI"),
+    arch.reg_arithmetic_operation(Lo,_,Reg,1,Disp), Disp != 0,
+    !arch.memory_access(_,Lo,_,_,_,_,_,_,_),
+    riscv_spill_cert_seed(Hi,_,Base,_,_),
+    Dest = as(as(Base,number)+Disp,address).
+
+.decl riscv_spill_classified_use(Hi:address,EA:address,Reg:register)
+riscv_spill_classified_use(Hi,EA,Reg):- riscv_spill_lo(Hi,EA,Reg,_).
+riscv_spill_classified_use(Hi,EA,Reg):- riscv_spill_pv(Hi,EA,Reg), riscv_spill_copy(EA,_,Reg).
+riscv_spill_classified_use(Hi,EA,Reg):- riscv_spill_pv(Hi,EA,Reg), riscv_spill_store8(EA,Reg,_).
+
+riscv_spill_cert_fail(Hi,EA,"page register has an unclassified use"):-
+    riscv_spill_pv(Hi,EA,Reg), riscv_spill_in_fde(Hi,EA),
+    basic_reg_def_use.used(EA,Reg,_), !riscv_spill_classified_use(Hi,EA,Reg).
+riscv_spill_cert_fail(Hi,EA,"page may be a call argument"):-
+    riscv_spill_pv(Hi,EA,Reg), riscv_spill_in_fde(Hi,EA),
+    arch.call(EA,_), arch.lra_argument_register(Reg).
+riscv_spill_cert_fail(Hi,EA,"page may be returned"):-
+    riscv_spill_pv(Hi,EA,Reg), riscv_spill_in_fde(Hi,EA),
+    arch.return(EA), arch.lra_return_register(Reg).
+riscv_spill_cert_fail(Hi,EA,"page register live at system instruction"):-
+    riscv_spill_pv(Hi,EA,_), riscv_spill_in_fde(Hi,EA),
+    instruction_get_operation(EA,Operation),
+    (Operation = "ECALL"; Operation = "EBREAK"; Operation = "C.EBREAK").
+// A low half must see the page on every path, and be the pair DDisasm emits.
+riscv_spill_cert_fail(Hi,Lo,"low half may see another value"):-
+    riscv_spill_lo(Hi,Lo,Reg,_), riscv_spill_nv(Hi,Lo,Reg).
+riscv_spill_cert_fail(Hi,Lo,"low half not recognised as a split pair"):-
+    riscv_spill_lo(Hi,Lo,_,Dest), !riscv_split_load(Hi,Lo,_,Dest).
+riscv_spill_cert_fail(Hi,Lo,"low halves complete different addresses"):-
+    riscv_spill_lo(Hi,Lo,_,Dest1), riscv_spill_lo(Hi,_,_,Dest2), Dest1 != Dest2.
+// Slot reads other than an exact 8-byte integer reload.
+riscv_spill_cert_fail(Hi,EA,"partial or non-GPR read of the spill slot"):-
+    riscv_spill_sv(Hi,Off,EA), riscv_spill_in_fde(Hi,EA),
+    riscv_spill_mem(EA,"LOAD",_,"SP",Other,Width),
+    Other < Off+8, Off < Other+as(Width,number),
+    !riscv_spill_load8(EA,_,Off).
+riscv_spill_cert_fail(Hi,EA,"page slot live at an SP decrement"):-
+    riscv_spill_sv(Hi,Off,EA), riscv_spill_in_fde(Hi,EA),
+    riscv_spill_slot_kill(Hi,EA,Off), riscv_outside_kill(EA,"SP"),
+    !arch.reg_arithmetic_operation(EA,"SP","SP",1,_).
+riscv_spill_cert_fail(Hi,EA,"page slot live at an SP decrement"):-
+    riscv_spill_sv(Hi,Off,EA), riscv_spill_in_fde(Hi,EA),
+    arch.reg_arithmetic_operation(EA,"SP","SP",1,Adjust), Adjust < 0,
+    riscv_spill_slot_kill(Hi,EA,Off).
+// Incomplete graph: a register jump without certified targets in the FDE, or
+// an instruction without successors that is not a return or a decoded call.
+riscv_spill_cert_fail(Hi,EA,"register jump without certified targets"):-
+    riscv_spill_in_fde(Hi,EA), arch.jump(EA), !arch.return(EA),
+    !riscv_outside_direct_jump(EA,_), !riscv_outside_table_target(EA,_).
+// Values that leave the FDE. A direct tail jump to a function start carries
+// only registers the callee cannot read as arguments; anything else fails.
+riscv_spill_cert_fail(Hi,Next,"page leaves the FDE"):-
+    riscv_spill_pv(Hi,Next,Reg), !riscv_spill_in_fde(Hi,Next),
+    (arch.lra_argument_register(Reg); !fde_addresses(Next,_)).
+riscv_spill_cert_fail(Hi,Next,"page slot leaves the FDE"):-
+    riscv_spill_sv(Hi,_,Next), !riscv_spill_in_fde(Hi,Next).
+
+// Frame addresses: any SP read other than an SP-based memory operand or an SP
+// self-adjustment. Off is the materialised offset (unknown: very negative).
+.decl riscv_spill_frame_ref(Hi:address,EA:address,Off:number)
+riscv_spill_frame_ref(Hi,EA,Off):-
+    riscv_spill_in_fde(Hi,EA), basic_reg_def_use.used(EA,"SP",_),
+    !arch.reg_arithmetic_operation(EA,"SP","SP",1,_),
+    arch.reg_arithmetic_operation(EA,Dst,"SP",1,Off), Dst != "SP",
+    !arch.memory_access(_,EA,_,_,_,_,_,_,_).
+riscv_spill_frame_ref(Hi,EA,-2147483648):-
+    riscv_spill_in_fde(Hi,EA), basic_reg_def_use.used(EA,"SP",_),
+    !arch.reg_arithmetic_operation(EA,_,"SP",1,_),
+    !riscv_spill_sp_base_only(EA).
+.decl riscv_spill_sp_base_only(EA:address)
+riscv_spill_sp_base_only(EA):-
+    riscv_spill_mem(EA,_,Value,"SP",_,_), Value != "SP".
+
+// Strict mode: no frame address at all. Opt-in: every frame address lies above
+// every slot that may hold the page (reported as a legacy-override warning).
+.decl riscv_spill_frame_above(Hi:address,EA:address,Off:number)
+riscv_spill_frame_above(Hi,EA,Ref):-
+    riscv_spill_frame_ref(Hi,EA,Ref),
+    Max = max O : { riscv_spill_tracked_slot(Hi,O) }, Ref >= Max+8.
+.decl riscv_spill_frame_conflict(Hi:address,EA:address)
+riscv_spill_frame_conflict(Hi,EA):-
+    riscv_spill_frame_ref(Hi,EA,_), riscv_spill_tracked_slot(Hi,_),
+    !riscv_spill_frame_above(Hi,EA,_).
+riscv_spill_cert_fail(Hi,EA,"frame address may alias the spill slot"):-
+    riscv_spill_frame_conflict(Hi,EA).
+riscv_spill_cert_fail(Hi,EA,"frame address above the spill slot"):-
+    riscv_spill_frame_above(Hi,EA,_), !option("allow-ambiguous-data-pointers").
+
+.decl riscv_spill_certified(Hi:address)
+.output riscv_spill_certified
+riscv_spill_certified(Hi):-
+    riscv_spill_cert_seed(Hi,_,_,_,_), riscv_spill_tracked_slot(Hi,_),
+    !riscv_spill_cert_fail(Hi,_,_).
+
+// Certified low halves, and split-load rows of a certified AUIPC that are not
+// low halves (offset-only matches of a recoloured slot).
+.decl riscv_spill_cert_lo(Hi:address,Lo:address)
+riscv_spill_cert_lo(Hi,Lo):- riscv_spill_certified(Hi), riscv_spill_lo(Hi,Lo,_,_).
+.decl riscv_spill_cert_excluded(Hi:address,Lo:address)
+.output riscv_spill_cert_excluded
+riscv_spill_cert_excluded(Hi,Lo):-
+    riscv_spill_certified(Hi), riscv_split_load(Hi,Lo,_,_), !riscv_spill_cert_lo(Hi,Lo).
+
+// Opt-in evidence, reported through the existing legacy-override warning.
+.decl riscv_spill_cert_optin(Hi:address,EA:address)
+riscv_spill_cert_optin(Hi,EA):- riscv_spill_certified(Hi), riscv_spill_frame_above(Hi,EA,_).
+
+// Like the legacy lower exemption: a certified low half names an address inside
+// an ordinary loaded section (inclusive end), never TLS or past the image.
+.decl riscv_spill_lo_in_section(Hi:address,Lo:address)
+riscv_spill_lo_in_section(Hi,Lo):-
+    riscv_spill_lo(Hi,Lo,_,Dest), loaded_section(Beg,End,Name),
+    Beg <= Dest, Dest <= End, !section_property(Name,"ThreadLocal").
+riscv_spill_cert_fail(Hi,Lo,"low half target outside loaded sections"):-
+    riscv_spill_lo(Hi,Lo,_,_), !riscv_spill_lo_in_section(Hi,Lo).

@@ -45,5 +45,6 @@ riscv_retained_split_pair(Hi,Lo):-
 
 .decl riscv_emittable_split_pair(Hi:address,Lo:address)
 riscv_emittable_split_pair(Hi,Lo):-
-    riscv_split_load(Hi,Lo,_,_), !riscv_ambiguous_split_hi(Hi).
+    riscv_split_load(Hi,Lo,_,_), !riscv_ambiguous_split_hi(Hi),
+    !riscv_spill_cert_excluded(Hi,Lo).
 riscv_emittable_split_pair(Hi,Lo):- riscv_retained_split_pair(Hi,Lo).
