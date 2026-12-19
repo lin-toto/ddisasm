@@ -1170,8 +1170,10 @@ custom_symbolic_expr_operand(EALo,IndexLo):-
 labeled_ea(EAHi):-
     riscv_split_load(EAHi,_,_,_).
 
+// A row the spill certificate proved is not a low half names no address.
 labeled_ea(Dest):-
-    riscv_split_load(_,_,_,Dest).
+    riscv_split_load(EAHi,EALo,_,Dest),
+    !riscv_spill_cert_excluded(EAHi,EALo).
 
 labeled_ea(Dest):-
     riscv_symbolic_absolute_split_load(_,_,_,Dest).
