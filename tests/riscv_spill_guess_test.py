@@ -9,7 +9,7 @@ import gtirb
 import riscv_spill_certificate_test as f
 
 class SpillGuessTests(unittest.TestCase):
-    def lift(self, change='', optin=True, code=False, wrong_key=False, sized=True, addi=False, offset=0, tls=False, return_page=False, setjmp=False, cross_section=False, escape=True):
+    def lift(self, change='', optin=True, code=False, wrong_key=False, sized=True, addi=False, offset=0, tls=False, return_page=False, setjmp=False, cross_section=False, escape=True, one_past_end=False):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
             call='mv a0,sp\ncall helper\n' if escape else f.CALL
@@ -25,6 +25,14 @@ class SpillGuessTests(unittest.TestCase):
             layout=f.FAR
             if cross_section:
                 source=source.replace('lo_again: ld t2,%pcrel_lo(.Lhi)(t1)', 'lo_again: ld t2,84(t1)')+'\n.section .sdata,"aw",@progbits\n.zero 8\n'
+                layout=layout.replace('  .bss 0x30000', '  .sdata 0x20080 : { *(.sdata) }\n  .bss 0x30000')
+            if one_past_end:
+                # The review's realistic ADDI anchor: end of .data == .sdata start.
+                source=source.replace('%pcrel_hi(target)', '%pcrel_hi(target+128)')
+                source=source.replace('lo_first: ld s1,%pcrel_lo(.Lhi)(a0)', 'lo_first: addi s1,a0,%pcrel_lo(.Lhi)')
+                source=source.replace('lo_reload: sd s1,%pcrel_lo(.Lhi)(a0)', 'lo_reload: addi t3,a0,%pcrel_lo(.Lhi)')
+                source=source.replace('ld t2,0(t2)', 'ld t2,-8(t2)')
+                source+='\n.section .sdata,"aw",@progbits\nsd0: .dword 7\n'
                 layout=layout.replace('  .bss 0x30000', '  .sdata 0x20080 : { *(.sdata) }\n  .bss 0x30000')
             binary=f.RiscvSpillCertificateTests().build(root,layout,source)
             args=[os.environ.get('DDISASM','ddisasm'),str(binary),'--ir',str(root/'out.gtirb'),'-j','1']
@@ -74,13 +82,13 @@ class SpillGuessTests(unittest.TestCase):
         self.assertEqual(p.returncode,0,p.stderr)
         self.assertEqual(p.stderr.count('guessed RISC-V spill pairing'),1)
 
-    def test_addi_low(self):
+    def test_addi_low_refuses(self):
         p,_=self.lift(addi=True)
-        self.assertEqual(p.returncode,0,p.stderr)
+        self.assertNotEqual(p.returncode,0,p.stderr)
 
-    def test_addi_without_object(self):
+    def test_addi_without_object_refuses(self):
         p,_=self.lift(addi=True,sized=False)
-        self.assertEqual(p.returncode,0,p.stderr)
+        self.assertNotEqual(p.returncode,0,p.stderr)
 
     def test_section_straddle(self):
         p,_=self.lift(offset=124,sized=False)
@@ -114,13 +122,16 @@ class SpillGuessTests(unittest.TestCase):
         self.assertNotEqual(p.returncode,0,p.stderr)
         self.assertIn('low halves complete different sections',p.stderr)
 
-    def test_new_addi_keeps_guess_warning_without_frame_escape(self):
+    def test_addi_without_frame_escape_refuses(self):
         p,_=self.lift(addi=True,escape=False)
-        self.assertEqual(p.returncode,0,p.stderr)
-        self.assertEqual(p.stderr.count('guessed RISC-V spill pairing'),1,p.stderr)
+        self.assertNotEqual(p.returncode,0,p.stderr)
 
     def test_new_addi_cannot_bypass_section_bounds(self):
         p,_=self.lift(addi=True,escape=False,code=True)
+        self.assertNotEqual(p.returncode,0,p.stderr)
+
+    def test_addi_one_past_end_refuses(self):
+        p,_=self.lift(addi=True,escape=False,one_past_end=True)
         self.assertNotEqual(p.returncode,0,p.stderr)
 
     def test_digest_mismatch(self):
