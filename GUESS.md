@@ -1,208 +1,183 @@
-# Opt-in guessed RISC-V spill pairing
+# Round 2: section-bounded RISC-V spill guesses
 
-Implementation: `f5e4e5e6456f2f1c00637722cf8fb2ce78502e60`, on
-`proto/rv-auipc-guess-20261221`, based on v3 `12b07c83` in the private
-`ddisasm/` checkout. This is a review candidate, not an adopted frontend.
-Native board parity and the literal byte-identity gate remain unresolved.
-The complete census and preparation results are recorded below.
+Implementation: `92aaaafebe0481090e48bfe61fa3be4ee41f9983`, branch `proto/rv-auipc-guess-20261221`.
+Base remains v3 `12b07c83`; round-one results are preserved in commit `a53ac379`
+and `doc/rv-spill-guess/`. Round 2 adds commits `afe02462` and `92aaaafe`.
+Final binary SHA-256: `c5140efb7b9fb0038f044023ad2fb1c27e71391df843c63d1b1830641749413b`.
 
-## Rule and implementation
+## Result
 
-`--riscv-spill-guess-sha256 HEX` enables the mode for one matching ELF.
-The CLI requires a lowercase 64-digit digest, checks ELF magic, and invokes
-`/usr/bin/sha256sum` directly through Boost.Process without a shell. A mismatched
-key exits before lifting. Ordinary invocation retains the strict certificate
-path. The guess relation is separate from `riscv_spill_certified`.
+All 79 lifts completed: **29 accepted, 50 refused**.
+Recovered **1/38** prior refusals and **6/19** B3 lifts.
+There are no process failures. Opt-in regressions: 0
+against v3's 22 accepts, and 0 against round one's 26.
+Default-mode canonical assembly matches on **22/22** inputs.
 
-The guess reuses v3's intraprocedural page/register/slot walks, including CFA
-coordinates for SP and known frame aliases. It requires an actual reload in
-the same FDE/function. Entry/other values and known overlapping stores produce
-NS evidence and block the guess. All live-page reloads are checked, even unused
-ones. Equal-slot candidate reloads are also checked after SV has been killed;
-they require an exact known CFA slot, SV, and no NS. This specifically catches
-the lz4 reload at `0xa988` feeding the unrelated byte store at `0xa9d4`.
+The three prepared instrumented cells passed on Jupiter2: YAML A 12/12, YAML B
+12/12, WebP vanilla 25/25. A supplemental zstd reassembly/relink check passed
+24/24 compression/decompression cases. No evaluation cells or images were
+changed and nothing was pushed. Independent review remains outstanding.
 
-Only a finite list of v3 failure reasons can be waived: an outgoing stack
-argument, frame escape, register-indexed or unmodelled frame arithmetic, and an
-escaped frame address reaching the slot. Calls and unknown-address writes are
-not proved harmless. For an indirect switch, the guess walk follows every
-discovered table target if all targets are code inside the FDE; the strict
-uncertified-table failure remains in the warning. Missing and out-of-function
-targets remain blockers. A register jump or indirect call using the page or a
-derived page value remains a blocker.
+## Rule
 
-Every low half must be a memory access whose entire width fits a sized OBJECT
-symbol in ordinary non-executable, non-TLS data. All lows must share one object
-and, conservatively, one exact target. All existing use-completeness and final
-HI/LO symbolic-expression checks remain mandatory. ADDI low consumers, missing
-object symbols, unsupported uses, and other graph failures are deliberately
-refused. This covers a narrower set than every guess envisioned in the brief.
-The 19 B3 lifts use the same conditions; there is no legacy bypass for them.
+The same `--riscv-spill-guess-sha256 HEX` flag requires the exact input ELF digest.
+Ordinary invocation keeps v3's strict path. Guess evidence remains separate
+from strict certificates, and every accepted guessed HI emits one WARNING
+with its site, CFA slots, low halves, targets, and overridden reasons.
 
-Every accepted guessed HI emits one WARNING containing its site, CFA slots,
-all low addresses and targets, and the overridden v3 reasons. Failed guesses
-produce hard errors, including cases where legacy behavior would only warn
-about an unresolved numeric pair. A companion private converter patch checks
-an input-key allowlist and verifies the warned HI/LO expressions before it
-allows rewriting. Its acceptance record still identifies the pairing as a
-guess; it does not certify unknown writes or calls.
+A memory low's entire access must lie in one loaded, ordinary data section,
+with no executable or TLS flag and no crossing of the section end. Sized
+OBJECT symbols are no longer required. An ADDI low materializes a pointer
+strictly inside such a section; its later uses are ordinary pointer uses and
+need no further page proof. All lows in a group must name the same section.
+The added spill-to-ADDI pairing path is itself opt-in. Its old missing-pair
+failure is retained and waived only on the guess path, preventing recognition
+of that new pair from bypassing section bounds or the warning.
 
-## Code size and commits
+The CFA reaching-store walk is unchanged: every relevant reload must see the
+AUIPC page and no other reaching value; known overlapping SP/frame-alias stores
+block. Equal-slot candidates remain checked even after page provenance is
+killed. The actual lz4 reload at `0xa988` feeding `0xa9d4` still refuses.
+The frame-waiver list is unchanged: outgoing arguments, frame escape, indexed
+or unmodelled frame arithmetic, and escaped frame addresses reaching the slot.
+Unknown writes/calls are deliberately not proved harmless. Discovered switch
+edges can complete the guess walk only when all targets remain inside the FDE.
 
-Relative to v3, the implementation and new fixture tests change seven files:
-240 insertions and 15 deletions. The new Datalog file is 95 lines. Documentation,
-experiment scripts, and the private converter integration are outside this
-implementation count.
+Page-based register jumps/indirect calls, page returns, setjmp-family calls,
+competing values at reloads or lows, and different-section targets remain hard
+failures. Other v3 completeness and emission checks are retained, including
+the one-target HI/LO representation: different addresses in one section can
+still fail `low halves complete different addresses`. Zero-offset copies keep
+the existing copy treatment. These retained checks limit coverage.
 
-1. `05e2cfaf`: digest-scoped conservative spill guesses and eight tests.
-2. `7489a431`: walk discovered switch-table edges only in opted-in guesses.
-3. `f5e4e5e6`: reject recoloured candidate reloads from reaching-slot evidence.
+## Tests and default mode
 
-Final binary SHA-256:
-`976ad7170f3123f7dc2c223b5f916a149b555f0a7e0c73f8fa8d55597f79de33`.
+All 20 revised fixtures pass, as do the 37 existing certificate cases and the
+reviewer's three original counterexamples, each explicitly required to refuse
+in strict mode. The 20-case suite has five failures on round one: four positive
+acceptance/warning expectations and the new cross-section diagnostic.
+The provisional ADDI implementation fails two additional regressions: it
+omits the guess warning without a frame escape and can bypass the data-section
+rule. Both pass after `92aaaafe`. Logs are under `evidence/round2/`.
 
-## Tests and evidence
+Raw assembly and GTIRB hashes for all 22 default comparisons are retained in
+`evidence/strict-parity-round2.json`. Unchanged v3 has varying raw output itself;
+`evidence/v3-repeat-hashes.json` preserves that control. Canonical comparison
+only removes comments/blanks and reorders same-address labels across
+non-emitting symbol declarations. Instructions, data, alignment, CFI and
+section order remain intact. Literal raw byte identity is not claimed.
 
-- Before: the positive fixture fails on v3 due to the frame escape
-  (`evidence/before/lift.log`). The new eight-test suite has two failures on v3:
-  positive acceptance and the new digest-mismatch diagnostic. The old frontend
-  does not recognize the new CLI flag (`evidence/tests-before.log`).
-- After: all eight compiled tests pass (`evidence/tests-after-final.log`):
-  positive two-reload group, default strict refusal, competing reaching store,
-  code target, register jump, lz4 recolouring, known overlapping alias store,
-  and digest mismatch.
-- All 37 existing certificate cases pass
-  (`evidence/strict-regressions-final.log`). The reviewer's alias overwrite,
-  nested call, and failed-certificate examples each still hard-refuse in strict
-  mode (`evidence/review-strict-final.log`). The exact original reviewer test
-  module was also copied privately and run with an additional assertion that
-  each frontend call hard-refuses; all three pass
-  (`evidence/review-original-final.log`).
-- The old guess candidate fails the new lz4 reaching-value diagnostic assertion
-  (`evidence/recolour-before.log`); the final candidate passes. The actual lz4
-  census diagnostics also name the competing reaching value at `0xa988`.
-- The private converter warning gate accepts a valid matching key and rejects
-  a missing key and an incorrect target (`evidence/gate-test.log`).
+## Recovery attribution
 
-## Default-mode comparison
+Counts below are lifts, including separate strict/ambiguous-data variants of
+one ELF. The supplied 19-row B3 group includes 13 explicit base accepts and six
+targeted rows with null `base_refused`, as in round one. Incremental attribution
+uses the required relaxations at the HIs that blocked the round-one lift;
+`riscv_spill_guess_requires` is observational and does not change acceptance.
+ADDI-only means its target would satisfy the old sized-object bound; joint
+means section bounds and ADDI support are both needed. Full per-HI evidence is
+in `evidence/round2/attribution.json`.
 
-The full raw assembly and GTIRB hashes are retained in
-`evidence/strict-parity-final.json`. Raw equality is not achieved: unchanged
-v3 also emits different raw hashes on repeated runs, including random GTIRB
-UUIDs and assembly label ordering (`evidence/v3-repeat-hashes.json`). The repeated
-v3 control and candidate have the same canonical hash
-(`evidence/v3-repeat-canonical-hashes.json`).
+| Recovery category | Prior 38 | B3 19 |
+| --- | ---: | ---: |
+| already recovered in round 1 | 0 | 4 |
+| section bounds only | 1 | 2 |
+| ADDI lows only | 0 | 0 |
+| both relaxations | 0 | 0 |
+| unattributed: inspect full diagnostics | 0 | 0 |
 
-`evidence/canonical-assembly-hashes-final.json` compares assembly after removing
-comments/blank lines and sorting same-address labels across non-emitting symbol
-declarations. It preserves declaration order, instructions, data, alignment,
-CFI, and section directives. Numeric `.size` declarations can commute with
-labels; expressions involving the location counter are not normalized.
-This is supporting equivalence evidence, not a claim of literal byte identity.
-No permission to replace the brief's literal gate has been assumed.
-
-## Board preparation and limitations
-
-Three representative recovered inputs are libyaml Clang alignment A and B
-(`run-parser`) and libwebp Clang vanilla (`dwebp`). Their private requests,
-cache artifacts, and linker logs are under `cells/guess-*`; none is an evaluation
-cell. The fixed input sets contain 12 YAML cases per variant and 25 WebP cases.
-The parity runner compares return codes, stdout, stderr, and hashes of generated
-files; crashes, timeouts, or differences fail the comparison.
-
-Preparation started with commit `7489a431`. The final commit adds only the
-candidate-reload refusal. All three inputs have an empty candidate-reload
-relation, and their prepared lifts and final-candidate lifts have equal
-canonical assembly (`evidence/board-lift-parity.json`). This does not substitute
-for running the rewritten program on a board. Future full preparation reruns
-use the final frontend; the saved preparation provenance remains recorded.
-
-The prototype's K3 endpoint `sakura.net.cyyself.name:2225` times out before the
-SSH banner on IPv6 and IPv4. Board coordination was requested.
-`board/WAIT_FOR_COORDINATION` prevents further automatic connection attempts.
-No native parity result exists. Do not remove that guard until a working
-endpoint and lane have been coordinated; the original remote lane lock is
-still used by the staging script.
-
-The first WebP rewrite attempted to select versioned JPEG/PNG/zlib dependencies
-and encountered the existing `.gnu.version_d` converter refusal. The prepared
-retry selects WebP, WebP demux, and sharpyuv; it keeps the original versioned
-JPEG/PNG/zlib libraries external on both sides of the comparison. This is a
-specific component configuration, not proof that a larger selected closure
-works. A second preparation attempt reached `dwebp` and refused its two
-ambiguous data-pointer tables. The final private retry enables the existing
-`--allow-ambiguous-data-pointers` only for executable digest
-`530a378efa858611354b5f46673322defdbeb7ddd1be25777d1b98b0abf13994`.
-It does not enable spill guesses for the executable. This additional setting
-also needs native validation before evaluation use.
-
-## Risks and operating constraints
-
-Unknown writes/calls may change a slot despite the guess's known-store check.
-Discovered CFG completeness, object metadata, and execution coverage are also
-assumptions. Native parity on fixed inputs cannot prove correctness for all
-inputs. Use is scoped to exact input digests and requires the independent
-review and the native parity gate in the brief.
-
-All builds and heavy validation use the shared Furina pool, with excluded CPUs
-0–7 and 96–103 respected and a 15% memory reserve checked before and after
-admission. The build uses existing pinned images. No image builds, evaluation
-cell changes, or pushes have occurred. Long libxml2 cases have a two-hour limit;
-the initial ten-minute limit was insufficient for v3 itself and is not counted
-as a semantic refusal.
-
-## Final census and preparation results
-
-All 79 lifts completed on the final candidate: **26 accepted, 53 refused**. There were no process failures.
-
-- Recovered from the 38 prior refusals: **0/38**.
-- Recovered from the 19 B3 lifts: **4/19**.
-- Previously accepted v3 lifts that now refuse with the opt-in: **0/22**.
-- Default-mode canonical assembly matches: **22/22**. Raw byte identity remains unmet.
-- Warning inventory: 100 guessed-HI records across all lifts, 15 in accepted lifts; 0 missing or duplicate inventories.
-
-The 19-row B3 group follows the supplied census summary: 13 rows explicitly
-marked base-accepted plus six targeted rows whose `base_refused` field is null.
-The census retains those original fields rather than relabeling null as false.
-
-Every per-lift result and full refusal diagnostic is in `evidence/census-final.json`.
-The warning records themselves are in `evidence/guess-warnings.json`.
-Reason counts below are nonexclusive and include retained v3 diagnostics; a
-waivable v3 reason can remain alongside a separate hard failure and is not,
-by itself, a blocker:
+A missing-object reason on 32 round-one lifts did not imply 32 recoveries:
+several reasons can block the same lift. The remaining diagnostic counts below
+are nonexclusive and include retained v3 reasons alongside hard failures.
+Every full result is in `evidence/census-round2.json`.
 
 | Remaining reason | Lifts |
 | --- | ---: |
-| no containing data object for full access | 32 |
-| page slot may be an outgoing stack argument | 32 |
-| frame address used in arithmetic or an unmodelled way | 29 |
+| page slot may be an outgoing stack argument | 21 |
 | page may be a call argument | 18 |
-| frame address indexed by a register | 17 |
-| frame address escapes the function | 17 |
 | ERROR: unproved RISC-V legacy relocation at ADDR -> ADDR (numeric operand ADDR); refusing numeric relocation fallback. --allow-ambiguous-data-pointers can override raw-upper escapes only. | 13 |
-| offset-only reload of a spilled AUIPC slot not proven | 8 |
+| frame address indexed by a register | 11 |
+| frame address escapes the function | 11 |
 | escaped frame address may reach the spill slot | 8 |
+| offset-only reload of a spilled AUIPC slot not proven | 8 |
+| frame address used in arithmetic or an unmodelled way | 7 |
 | page slot read through a frame alias | 7 |
 | candidate reload has no unique CFA slot | 6 |
 | page register has an unclassified use | 6 |
-| spilled AUIPC pair remained numeric | 5 |
 | candidate reload has another reaching value | 5 |
-| ERROR: Refusing ambiguous data pointers without relocation evidence. These words may be integer data; relayout can corrupt them. | 4 |
+| spilled AUIPC pair remained numeric | 5 |
 | register jump without certified targets | 4 |
+| ERROR: Refusing ambiguous data pointers without relocation evidence. These words may be integer data; relayout can corrupt them. | 4 |
 | split-load row is not a certified low half | 3 |
-| function calls a setjmp-family routine | 2 |
 | page may be returned | 2 |
-| low half may see another value | 2 |
+| function calls a setjmp-family routine | 2 |
 | reload has another reaching value | 2 |
-| low halves do not share one object | 2 |
-| low halves complete different addresses | 2 |
 | low half not recognised as a split pair | 2 |
+| low halves complete different addresses | 2 |
+| low half may see another value | 2 |
+| low halves complete different sections | 2 |
 
-| Private cell | Link | Linked-ELF validator | Native parity |
-| --- | --- | --- | --- |
-| guess-yamlA (12 cases prepared) | pass | pass | not run |
-| guess-yamlB (12 cases prepared) | pass | pass | not run |
-| guess-webpV (25 cases prepared) | pass | pass | not run |
+Warning inventory: 385 records across all lifts, including
+95 in accepted lifts; 0
+missing/duplicate inventories. Full records: `evidence/round2/guess-warnings.json`.
 
-Prepared binary hashes are in `evidence/board-preparation.json`. No input has
-completed the adoption gates. See ADOPT.md for candidate keys and continuation.
+## Jupiter2 validation
+
+Endpoint `10.2.8.12` was used with the specified SSH identity and a bash command
+wrapper. Both staging operations and executions borrow existing free
+`/home/lin/spec-eval-20261108/lane-<N>.lock` files using nonblocking flock; busy
+SPEC lanes are skipped. Native executions are pinned to the acquired core.
+The borrowed external board was not contacted in round 2.
+
+YAML's supplied recipe deliberately parses argv[0]. The initial generic argv0
+made both native executables abort opening `run-parser`; those attempts remain
+in `evidence/round2/board-attempt-1/` and do not count as parity. Both variants
+now receive the same existing native-ELF path as argv0, so their inputs match.
+
+Teapot emits a header and typed gadget records to stderr. We preserve every
+raw stream and separate only that exact documented format, checking the numeric
+gadget type against its name. Unexpected lines, warnings, errors and all
+application text remain in the stderr comparison. Exit codes, stdout and
+produced-file hashes are compared without normalization. Thus the three
+instrumented results establish application-output parity, not raw combined
+application-plus-telemetry stderr identity. See `board-round2/compare.py` and
+the per-case `parity.json`, receipts, and `stderr-split/` artifacts.
+
+The prepared instrumented binaries were built with round-one commit `7489a431`.
+Their library lifts match the final round-two lifts in canonical assembly and
+all program IR structure/aux data after normalizing node/function UUIDs and SCC
+component numbers; only diagnostic comments differ. Symbolic expressions,
+bytes, blocks, CFG edges, function membership and other aux data were compared
+(`evidence/round2/board-ir-parity.json`). This supports using those already-linked
+artifacts without pretending that they were rebuilt with the new frontend.
+
+The newly recovered zstd input was separately reassembled/relinked directly
+from the final census IR. Its rodata moved from `0xbd910` to `0xc0ea8` and its
+data moved from `0xd07d0` to `0xd37d0`, exercising relocation. Twenty-four cases
+cover six input sizes and compression levels 1, 3, 9 and 19. Native and
+reassembled versions match return codes, stdout, raw stderr and both compressed
+and decoded bytes. This supplements the three instrumented cells; it does not
+establish full instrumented archive-tar closure parity.
+
+All four staging directories were removed and verified absent in
+`evidence/round2/jupiter-cleanup-verification.log`. The full board summary is
+`evidence/round2/board-summary.json`.
+
+## Code size, risks and constraints
+
+Round-two implementation/test diff:
+
+```text
+src/datalog/arch/riscv_spill_guess.dl   | 63 ++++++++++++++++++++++------
+ src/datalog/arch/riscv_symbolization.dl |  4 ++
+ tests/riscv_spill_guess_test.py         | 73 +++++++++++++++++++++++++++++++--
+ 3 files changed, 124 insertions(+), 16 deletions(-)
+```
+
+Unknown writes/calls and undiscovered CFG behavior can invalidate the guesses;
+fixed-input native parity does not prove correctness for all executions.
+Keep digest scoping and the converter's warning-expression cross-checks. No
+retained-relocation rebuilds were used. Builds and heavy validation used the
+shared Furina pool, excluded CPUs 0–7 and 96–103, and checked a 15% RAM reserve.
+Existing pinned images were reused. No image build, evaluation-cell change, or
+push occurred.
