@@ -23,6 +23,19 @@ riscv_spill_guess_waived(Hi,EA,Reason):-
 riscv_spill_guess_waived(Hi,EA,"register jump without certified targets"):-
     riscv_spill_cert_seed(Hi,_,_,Beg,_), riscv_spill_guess_table(Beg,EA).
 
+// Keep the original missing-pair failure for ADDI rows introduced only by the
+// opt-in spill path. Otherwise recognizing the pair could turn it into a
+// strict certificate and bypass section bounds and the required warning.
+.decl riscv_spill_guess_new_addi(Hi:address,Lo:address)
+riscv_spill_guess_new_addi(Hi,Lo):-
+    option("riscv-spill-guess"), instruction_get_operation(Lo,"ADDI"),
+    riscv_spilled_split_candidate(Hi,Lo,2,_,_,_,_), riscv_auipc(Hi,Reg,_),
+    !riscv_auipc_split_use(Hi,Reg,Lo).
+riscv_spill_cert_fail(Hi,Lo,"low half not recognised as a split pair"):-
+    riscv_spill_guess_new_addi(Hi,Lo).
+riscv_spill_guess_waived(Hi,Lo,"low half not recognised as a split pair"):-
+    riscv_spill_guess_new_addi(Hi,Lo).
+
 .decl riscv_spill_guess_refusal(Hi:address,EA:address,Reason:symbol)
 .output riscv_spill_guess_refusal
 riscv_spill_guess_refusal(Hi,EA,Reason):-

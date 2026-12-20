@@ -9,10 +9,11 @@ import gtirb
 import riscv_spill_certificate_test as f
 
 class SpillGuessTests(unittest.TestCase):
-    def lift(self, change='', optin=True, code=False, wrong_key=False, sized=True, addi=False, offset=0, tls=False, return_page=False, setjmp=False, cross_section=False):
+    def lift(self, change='', optin=True, code=False, wrong_key=False, sized=True, addi=False, offset=0, tls=False, return_page=False, setjmp=False, cross_section=False, escape=True):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
-            body=f.PRO+f.HI+f.SPILL+'mv a0,sp\ncall helper\n'+change+f.RELOAD+'ld t1,8(sp)\nlo_again: ld t2,%pcrel_lo(.Lhi)(t1)\n'+f.EPI
+            call='mv a0,sp\ncall helper\n' if escape else f.CALL
+            body=f.PRO+f.HI+f.SPILL+call+change+f.RELOAD+'ld t1,8(sp)\nlo_again: ld t2,%pcrel_lo(.Lhi)(t1)\n'+f.EPI
             source=f.program(f.FAR,body).replace('target: .dword 1','.type target,@object\ntarget: .dword 1\n.size target,8')
             if not sized: source=source.replace('.type target,@object\n','').replace('.size target,8','')
             if addi: source=source.replace('ld t2,%pcrel_lo(.Lhi)(t1)', 'addi t2,t1,%pcrel_lo(.Lhi)\nld t2,0(t2)')
@@ -112,6 +113,15 @@ class SpillGuessTests(unittest.TestCase):
         p,_=self.lift(cross_section=True)
         self.assertNotEqual(p.returncode,0,p.stderr)
         self.assertIn('low halves complete different sections',p.stderr)
+
+    def test_new_addi_keeps_guess_warning_without_frame_escape(self):
+        p,_=self.lift(addi=True,escape=False)
+        self.assertEqual(p.returncode,0,p.stderr)
+        self.assertEqual(p.stderr.count('guessed RISC-V spill pairing'),1,p.stderr)
+
+    def test_new_addi_cannot_bypass_section_bounds(self):
+        p,_=self.lift(addi=True,escape=False,code=True)
+        self.assertNotEqual(p.returncode,0,p.stderr)
 
     def test_digest_mismatch(self):
         p,_=self.lift(wrong_key=True)
