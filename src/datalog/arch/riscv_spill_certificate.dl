@@ -59,7 +59,7 @@
 // and reported per site:
 //  W1 An SP-derived address that escapes the function (call argument, stored
 //     value, return value) addresses a C object lying entirely above every
-//     page slot; it is never used locally (local uses fail the certificate).
+//     page slot. (Local uses are exact in both modes: see frame aliases.)
 //  W2 DDisasm's own jump-table targets complete a register jump that the
 //     independent table proof did not certify, provided every listed target is
 //     code inside the FDE (all of them are walked).
@@ -293,8 +293,9 @@ riscv_spill_frame_unknown(Beg,EA):-
     !riscv_spill_sp_base_only(EA), !riscv_spill_sp_add(EA,_),
     !riscv_spill_frame_def(Beg,EA,_,_).
 
-// Opt-in (W1): frame addresses are tracked through register copies; every use
-// must be a copy or an escape (call argument, stored value, return value).
+// Frame addresses are tracked through register copies. A use is a copy, a
+// memory access at a known CFA range, a comparison, or an escape (call
+// argument, stored value, return value); anything else is unmodelled.
 .decl riscv_spill_alias(Beg:address,EA:address,Reg:register,K:number)
 riscv_spill_alias(Beg,Next,Dst,K):-
     riscv_spill_frame_def(Beg,EA,Dst,K), riscv_spill_spd_edge(Beg,EA,Next).
@@ -311,16 +312,35 @@ riscv_spill_alias_use(Beg,EA,Reg,K,"escape"):-
     (riscv_spill_mem(EA,"STORE",Reg,Base,_,_), Base != Reg;
      arch.call(EA,_), arch.lra_argument_register(Reg);
      arch.return(EA), arch.lra_return_register(Reg)).
+riscv_spill_alias_use(Beg,EA,Reg,K,"access"):-
+    riscv_spill_alias(Beg,EA,Reg,K), riscv_spill_alias_access_shape(EA,Reg).
+riscv_spill_alias_use(Beg,EA,Reg,K,"compare"):-
+    riscv_spill_alias(Beg,EA,Reg,K), riscv_spill_compare(EA).
 riscv_spill_alias_use(Beg,EA,Reg,K,"unmodelled"):-
     riscv_spill_alias(Beg,EA,Reg,K), basic_reg_def_use.used(EA,Reg,_),
-    !riscv_spill_copy(EA,_,Reg),
-    !riscv_spill_alias_escape_shape(EA,Reg).
+    !riscv_spill_copy(EA,_,Reg), !riscv_spill_alias_escape_shape(EA,Reg),
+    !riscv_spill_alias_access_shape(EA,Reg), !riscv_spill_compare(EA).
 .decl riscv_spill_alias_escape_shape(EA:address,Reg:register)
 riscv_spill_alias_escape_shape(EA,Reg):-
     riscv_spill_alias(_,EA,Reg,_),
     (riscv_spill_mem(EA,"STORE",Reg,Base,_,_), Base != Reg;
      arch.call(EA,_), arch.lra_argument_register(Reg);
      arch.return(EA), arch.lra_return_register(Reg)).
+// A memory operand based on the alias (the alias is not the stored value).
+.decl riscv_spill_alias_access_shape(EA:address,Reg:register)
+riscv_spill_alias_access_shape(EA,Reg):-
+    riscv_spill_alias(_,EA,Reg,_), riscv_spill_mem(EA,Kind,Value,Reg,_,_),
+    (Kind = "LOAD"; Kind = "STORE", Value != Reg).
+.decl riscv_spill_compare(EA:address)
+riscv_spill_compare(EA):-
+    riscv_spill_node(_,EA), instruction_get_operation(EA,Operation),
+    (Operation = "BEQ"; Operation = "BNE"; Operation = "BLT"; Operation = "BGE";
+     Operation = "BLTU"; Operation = "BGEU"; Operation = "C.BEQZ"; Operation = "C.BNEZ").
+// Frame accesses through an alias, at their possible CFA ranges.
+.decl riscv_spill_alias_mem(Beg:address,EA:address,Kind:symbol,C:number,Width:unsigned)
+riscv_spill_alias_mem(Beg,EA,Kind,K+Disp,Width):-
+    riscv_spill_alias(Beg,EA,Reg,K), riscv_spill_mem(EA,Kind,Value,Reg,Disp,Width),
+    (Kind = "LOAD"; Kind = "STORE", Value != Reg).
 
 //===----------------------------------------------------------------------===//
 // Alternate entries
@@ -429,6 +449,11 @@ riscv_spill_ns(Hi,C,Next):-
     !riscv_spill_pstore(Hi,EA,C,_), riscv_spill_next(Hi,EA,Next).
 riscv_spill_ns(Hi,C,Next):-
     riscv_spill_pstore(Hi,EA,C,Reg), riscv_spill_nv(Hi,EA,Reg), riscv_spill_next(Hi,EA,Next).
+// A store through a frame alias may change an overlapping slot (never a kill).
+riscv_spill_ns(Hi,C,Next):-
+    riscv_spill_tracked_slot(Hi,C), riscv_spill_cert_seed(Hi,_,_,Beg,_),
+    riscv_spill_alias_mem(Beg,EA,"STORE",Other,Width),
+    Other < C+8, C < Other+as(Width,number), riscv_spill_next(Hi,EA,Next).
 // An SP-based store at an unknown delta may hit any slot.
 riscv_spill_ns(Hi,C,Next):-
     riscv_spill_tracked_slot(Hi,C), riscv_spill_cert_seed(Hi,_,_,Beg,_),
@@ -747,11 +772,18 @@ riscv_spill_cert_fail(Hi,Call,"function calls a setjmp-family routine"):-
 
 riscv_spill_cert_fail(Hi,EA,"frame address of unknown extent"):-
     riscv_spill_cert_seed(Hi,_,_,Beg,_), riscv_spill_frame_unknown(Beg,EA).
-riscv_spill_cert_fail(Hi,EA,"frame address materialised in the function"):-
+// Strict: no frame address may leave the function. Local accesses through
+// a tracked alias are exact: a load of a live page slot fails, a store makes
+// an overlapping slot "other value"; comparisons are harmless.
+riscv_spill_cert_fail(Hi,EA,"frame address escapes the function"):-
     !option("allow-ambiguous-data-pointers"),
-    riscv_spill_cert_seed(Hi,_,_,Beg,_), riscv_spill_frame_def(Beg,EA,_,_).
-riscv_spill_cert_fail(Hi,EA,"frame address used locally or in arithmetic"):-
+    riscv_spill_cert_seed(Hi,_,_,Beg,_), riscv_spill_alias_use(Beg,EA,_,_,"escape").
+riscv_spill_cert_fail(Hi,EA,"frame address used in arithmetic or an unmodelled way"):-
     riscv_spill_cert_seed(Hi,_,_,Beg,_), riscv_spill_alias_use(Beg,EA,_,_,"unmodelled").
+riscv_spill_cert_fail(Hi,EA,"page slot read through a frame alias"):-
+    riscv_spill_sv(Hi,C,EA), riscv_spill_cert_seed(Hi,_,_,Beg,_),
+    riscv_spill_alias_mem(Beg,EA,"LOAD",Other,Width),
+    Other < C+8, C < Other+as(Width,number).
 riscv_spill_cert_fail(Hi,EA,"escaped frame address may reach the spill slot"):-
     riscv_spill_cert_seed(Hi,_,_,Beg,_), riscv_spill_alias_use(Beg,EA,_,K,"escape"),
     riscv_spill_tracked_slot(Hi,C), K < C+8.
