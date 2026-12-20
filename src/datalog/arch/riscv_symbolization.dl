@@ -367,7 +367,7 @@ riscv_auipc_split_use(EAHi,Reg,EALo):-
 riscv_ambiguous_split_hi(EAHi):-
     riscv_split_load(EAHi,EALo,_,_),
     riscv_auipc_ambiguous_use(EAHi,_,EALo),
-    !riscv_spill_certified(EAHi).
+    !riscv_spill_accepted(EAHi).
 
 // One HI relocation cannot describe two distinct completed addresses when
 // every LO names that same HI. Such consumers need a separate normalization.
@@ -375,7 +375,7 @@ riscv_ambiguous_split_hi(EAHi):-
     riscv_split_load(EAHi,_,_,Dest1),
     riscv_split_load(EAHi,_,_,Dest2),
     Dest1 != Dest2,
-    !riscv_spill_certified(EAHi).
+    !riscv_spill_accepted(EAHi).
 
 // Preserve ambiguity as a diagnostic when final symbolization leaves either
 // endpoint numeric. Explicit relocations may already resolve both endpoints.
@@ -698,7 +698,7 @@ riscv_spilled_auipc_ambiguous_use(EAHi,EAStore,EALo):-
 riscv_ambiguous_split_hi(EAHi):-
     riscv_split_load(EAHi,EALo,_,_),
     riscv_spilled_auipc_ambiguous_use(EAHi,_,EALo),
-    !riscv_spill_certified(EAHi).
+    !riscv_spill_accepted(EAHi).
 
 // Fail-safe: a spilled AUIPC still reaches a data access but neither endpoint
 // carries a symbolic expression. This must refuse the lift (checked in C++),
@@ -811,7 +811,7 @@ riscv_spill_offset_only(EAHi,EALo,EARead):-
     ),
     reg_def_use.def_used(LowDef,LowReg,EALo,_).
 riscv_spilled_auipc_escape(EAHi,EALo,"offset-only reload of a spilled AUIPC slot not proven"):-
-    riscv_spill_offset_only(EAHi,EALo,EARead), !riscv_spill_certified(EAHi),
+    riscv_spill_offset_only(EAHi,EALo,EARead), !riscv_spill_accepted(EAHi),
     !riscv_spill_cert_nonpage_read(EAHi,EARead), !riscv_split_load(EAHi,EALo,_,_).
 
 // Final check for a certified AUIPC: every low half linked to it by any
@@ -825,9 +825,9 @@ riscv_spill_has_cert_lo(Hi):- riscv_spill_cert_lo(Hi,_).
 .decl riscv_spill_linked_low(Hi:address,Lo:address,Via:symbol)
 .output riscv_spill_linked_low
 riscv_spill_linked_low(Hi,Lo,"split-load row"):-
-    riscv_spill_certified(Hi), riscv_split_load(Hi,Lo,_,_).
+    riscv_spill_accepted(Hi), riscv_split_load(Hi,Lo,_,_).
 riscv_spill_linked_low(Hi,Lo,"register def-use"):-
-    riscv_spill_certified(Hi), riscv_auipc_split_use(Hi,Reg,Lo),
+    riscv_spill_accepted(Hi), riscv_auipc_split_use(Hi,Reg,Lo),
     (
         arch.memory_access("LOAD",Lo,_,_,_,Reg,"NONE",_,_)
         ;
@@ -837,11 +837,11 @@ riscv_spill_linked_low(Hi,Lo,"register def-use"):-
         arch.reg_arithmetic_operation(Lo,_,Reg,1,Disp), Disp != 0
     ).
 riscv_spill_linked_low(Hi,Lo,"stack def-use"):-
-    riscv_spill_certified(Hi), riscv_spilled_split_candidate(Hi,Lo,_,_,_,_,_).
+    riscv_spill_accepted(Hi), riscv_spilled_split_candidate(Hi,Lo,_,_,_,_,_).
 riscv_spill_linked_low(Hi,Lo,"certificate"):-
     riscv_spill_cert_lo(Hi,Lo).
 riscv_spill_linked_low(Hi,Lo,"equal-address reload"):-
-    riscv_spill_certified(Hi), riscv_spill_offset_only(Hi,Lo,EARead),
+    riscv_spill_accepted(Hi), riscv_spill_offset_only(Hi,Lo,EARead),
     !riscv_spill_cert_nonpage_read(Hi,EARead).
 
 .decl riscv_spill_hi_emitted(Hi:address)
@@ -862,7 +862,7 @@ riscv_spill_hi_conflict(Hi):-
     as(SymEA,number)+Add != as(Dest,number).
 .decl riscv_spill_lo_emitted(Hi:address,Lo:address)
 riscv_spill_lo_emitted(Hi,Lo):-
-    riscv_spill_certified(Hi), riscv_split_load(Hi,Lo,IndexLo,_),
+    riscv_spill_accepted(Hi), riscv_split_load(Hi,Lo,IndexLo,_),
     (
         instruction_immediate_offset(Lo,IndexLo,Off,_)
         ;
@@ -903,10 +903,10 @@ riscv_spill_separately_proven(Hi):- riscv_legacy_override_upper(Hi).
 .decl riscv_spill_has_fail(Hi:address)
 riscv_spill_has_fail(Hi):- riscv_spill_cert_fail(Hi,_,_).
 riscv_spilled_auipc_escape(Hi,EA,cat("spilled AUIPC relocated without a complete certificate: ",Reason)):-
-    riscv_spill_relocated_hi(Hi), !riscv_spill_certified(Hi), !riscv_spill_separately_proven(Hi),
+    riscv_spill_relocated_hi(Hi), !riscv_spill_accepted(Hi), !riscv_spill_separately_proven(Hi),
     riscv_spill_cert_fail(Hi,_,Reason), EA = min E : { riscv_spill_cert_fail(Hi,E,Reason) }.
 riscv_spilled_auipc_escape(Hi,Hi,"spilled AUIPC relocated without a complete certificate: no tracked spill slot"):-
-    riscv_spill_relocated_hi(Hi), !riscv_spill_certified(Hi), !riscv_spill_separately_proven(Hi),
+    riscv_spill_relocated_hi(Hi), !riscv_spill_accepted(Hi), !riscv_spill_separately_proven(Hi),
     !riscv_spill_has_fail(Hi).
 
 riscv_spilled_auipc_escape(Hi,Hi,"certified spilled AUIPC lacks %pcrel_hi of its certified address"):-
@@ -1593,7 +1593,7 @@ riscv_outside_legacy_raw_hi_escape(Hi,EA,"raw HI returned to caller"):-
 riscv_outside_uncertain_legacy_upper(Hi):-
     riscv_outside_legacy_raw_hi_escape(Hi,_,_),
     // The spill certificate accounts for every use of the raw page.
-    !riscv_spill_certified(Hi).
+    !riscv_spill_accepted(Hi).
 riscv_outside_legacy_pair_blocked(Hi,Lo):-
     riscv_outside_uncertain_legacy_upper(Hi), riscv_outside_legacy_pair(Hi,Lo),
     !riscv_legacy_override_upper(Hi).
@@ -1762,7 +1762,7 @@ riscv_legacy_override_warning(Hi,Hi,EA,Reason):-
     riscv_spill_cert_optin(Hi,EA,Reason), !riscv_spill_has_cert_lo(Hi).
 // An equal-address reload candidate of an uncertified AUIPC that W1 waived.
 riscv_legacy_override_warning(Hi,Lo,EARead,"frame-derived load assumed outside spilled AUIPC slots"):-
-    riscv_spill_offset_only(Hi,Lo,EARead), !riscv_spill_certified(Hi),
+    riscv_spill_offset_only(Hi,Lo,EARead), !riscv_spill_accepted(Hi),
     riscv_spill_w1_holds(Hi), riscv_spill_cert_seed(Hi,_,_,Beg,_),
     riscv_spill_load_unknown(Beg,EARead,_),
     arch.memory_access("LOAD",EARead,_,_,_,Base,"NONE",_,_), !arch.stack_pointer(Base).
@@ -2548,6 +2548,7 @@ symbolic_expr_from_relocation(EA,Size,"",0,Dest):-
 // Outside-section biased bases require a complete, independent use proof.
 #include "riscv_outside_section.dl"
 #include "riscv_spill_certificate.dl"
+#include "riscv_spill_guess.dl"
 
 #include "riscv_retained_evidence.dl"
 

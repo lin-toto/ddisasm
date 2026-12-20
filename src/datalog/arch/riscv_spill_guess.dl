@@ -1,0 +1,63 @@
+// Opt-in guesses are separate from strict certificates. A finite waiver list
+// makes newly introduced certificate failures hard failures by default.
+.decl riscv_spill_guess_waivable(Reason:symbol)
+riscv_spill_guess_waivable("page slot may be an outgoing stack argument").
+riscv_spill_guess_waivable("frame address escapes the function").
+riscv_spill_guess_waivable("frame address indexed by a register").
+riscv_spill_guess_waivable("frame address used in arithmetic or an unmodelled way").
+riscv_spill_guess_waivable("escaped frame address may reach the spill slot").
+
+.decl riscv_spill_guess_refusal(Hi:address,EA:address,Reason:symbol)
+.output riscv_spill_guess_refusal
+riscv_spill_guess_refusal(Hi,EA,Reason):-
+    option("riscv-spill-guess"), riscv_spill_cert_fail(Hi,EA,Reason),
+    !riscv_spill_guess_waivable(Reason).
+
+// Require an actual object, with the full memory access contained in it.
+// ADDI consumers are conservatively refused until derived uses are checked.
+.decl riscv_spill_guess_object(Hi:address,Lo:address,Beg:address,End:address)
+riscv_spill_guess_object(Hi,Lo,Beg,End):-
+    option("riscv-spill-guess"), riscv_spill_lo(Hi,Lo,Reg,Dest),
+    riscv_spill_mem(Lo,_,_,Reg,_,Width),
+    defined_symbol(Beg,Size,"OBJECT",_,_,_,_,_,_), Size > 0,
+    End = Beg+Size, End > Beg, Beg <= Dest, Dest < End, Dest+Width > Dest, Dest+Width <= End,
+    loaded_section(SBeg,SEnd,Section), SBeg <= Beg, End <= SEnd,
+    regular_data_section(Section), !section_property(Section,"Executable"),
+    !section_property(Section,"ThreadLocal").
+riscv_spill_guess_refusal(Hi,Lo,"no containing data object for full access"):-
+    option("riscv-spill-guess"), riscv_spill_lo(Hi,Lo,_,_),
+    !riscv_spill_guess_object(Hi,Lo,_,_).
+riscv_spill_guess_refusal(Hi,Lo,"low halves do not share one object"):-
+    riscv_spill_guess_object(Hi,Lo,Beg,End),
+    riscv_spill_guess_object(Hi,_,OtherBeg,OtherEnd),
+    (Beg != OtherBeg; End != OtherEnd).
+
+// Check every reload while the page is live, including unused reloads.
+// NS covers entry values and all known overlapping SP/frame-alias stores.
+riscv_spill_guess_refusal(Hi,EA,"reload has another reaching value"):-
+    option("riscv-spill-guess"), riscv_spill_cert_seed(Hi,_,_,Beg,_),
+    riscv_spill_sv(Hi,C,EA), riscv_spill_ld8(Beg,EA,_,C), riscv_spill_ns(Hi,C,EA).
+.decl riscv_spill_guess_reload(Hi:address)
+riscv_spill_guess_reload(Hi):-
+    riscv_spill_cert_seed(Hi,_,_,Beg,_), riscv_spill_sv(Hi,C,EA),
+    riscv_spill_ld8(Beg,EA,_,C).
+.decl riscv_spill_guessed(Hi:address)
+.output riscv_spill_guessed
+riscv_spill_guessed(Hi):-
+    option("riscv-spill-guess"), riscv_spill_cert_seed(Hi,_,_,_,_),
+    !riscv_spill_certified(Hi), riscv_spill_guess_reload(Hi),
+    riscv_spill_lo(Hi,_,_,_), !riscv_spill_guess_refusal(Hi,_,_).
+.decl riscv_spill_accepted(Hi:address)
+riscv_spill_accepted(Hi):- riscv_spill_certified(Hi).
+riscv_spill_accepted(Hi):- riscv_spill_guessed(Hi).
+.decl riscv_spill_guess_warning(Hi:address,Slot:number,Lo:address,Dest:address,Reason:symbol)
+.output riscv_spill_guess_warning
+riscv_spill_guess_warning(Hi,C,Lo,Dest,Reason):-
+    riscv_spill_guessed(Hi), riscv_spill_tracked_slot(Hi,C),
+    riscv_spill_lo(Hi,Lo,_,Dest), riscv_spill_cert_fail(Hi,_,Reason).
+
+// In guess mode an unsuccessful group must refuse even when legacy emission
+// leaves it numeric and would only issue an unresolved-pair warning.
+riscv_spilled_auipc_escape(Hi,EA,cat("guessed spill pairing refused: ",Reason)):-
+    riscv_spill_guess_refusal(Hi,EA,Reason), !riscv_spill_certified(Hi),
+    !riscv_spill_separately_proven(Hi).

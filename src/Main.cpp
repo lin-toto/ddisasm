@@ -21,6 +21,8 @@
 //
 //===----------------------------------------------------------------------===//
 #include <fcntl.h>
+#include <boost/process.hpp>
+#include <fstream>
 
 #include <chrono>
 #include <iomanip>
@@ -150,6 +152,8 @@ int main(int argc, char **argv)
         "hints", po::value<std::string>(), "location of user-provided hints file")(
         "input-file", po::value<std::string>(), "file to disasemble")(
         "ignore-errors", "Return success even if there are disassembly errors.")(
+        "riscv-spill-guess-sha256", po::value<std::string>(),
+        "Guess spilled AUIPC pairing only for the input with this SHA-256 digest.")(
         "allow-ambiguous-data-pointers",
         "Allow legacy guesses for ELF data words without pointer relocation evidence; "
         "warn about affected objects. Prefer PIE or a link with --emit-relocs.")(
@@ -243,6 +247,38 @@ int main(int argc, char **argv)
     std::cerr << "Building the initial gtirb representation " << std::flush;
     auto StartBuildZeroIR = std::chrono::high_resolution_clock::now();
     std::string Filename = vm["input-file"].as<std::string>();
+    if(vm.count("riscv-spill-guess-sha256"))
+    {
+        const auto Key = vm["riscv-spill-guess-sha256"].as<std::string>();
+        std::ifstream Input(Filename, std::ios::binary);
+        char Magic[4] = {};
+        Input.read(Magic, 4);
+        if(!Input || std::string(Magic, 4) != std::string("\177ELF", 4))
+        {
+            std::cerr << "ERROR: spill guesses require a single ELF input\n";
+            return 1;
+        }
+        // Invoke the established digest implementation directly, without a shell.
+        try
+        {
+            boost::process::ipstream Output;
+            boost::process::child Hash("/usr/bin/sha256sum", "--", Filename,
+                                       boost::process::std_out > Output);
+            std::string Actual;
+            Output >> Actual;
+            Hash.wait();
+            if(Hash.exit_code() != 0 || Key.size() != 64 || Actual != Key)
+            {
+                std::cerr << "ERROR: --riscv-spill-guess-sha256 does not match input\n";
+                return 1;
+            }
+        }
+        catch(const std::exception &Error)
+        {
+            std::cerr << "ERROR: cannot hash guess input: " << Error.what() << "\n";
+            return 1;
+        }
+    }
     auto GTIRB = GtirbBuilder::read(Filename);
     if(!GTIRB)
     {
@@ -300,6 +336,8 @@ int main(int argc, char **argv)
         if(vm.count(Option))
             RiscvJumpTableOptions.emplace_back(Option);
     }
+    if(vm.count("riscv-spill-guess-sha256"))
+        RiscvJumpTableOptions.emplace_back("riscv-spill-guess");
     Pipeline.push<DisassemblyPass>(vm.count("self-diagnose") != 0, vm.count("ignore-errors") != 0,
                                    vm.count("no-cfi-directives") != 0,
                                    vm.count("allow-ambiguous-data-pointers") != 0,

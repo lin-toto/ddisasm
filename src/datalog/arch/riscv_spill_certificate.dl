@@ -898,10 +898,10 @@ riscv_spill_certified(Hi):-
 
 .decl riscv_spill_cert_lo(Hi:address,Lo:address)
 .output riscv_spill_cert_lo
-riscv_spill_cert_lo(Hi,Lo):- riscv_spill_certified(Hi), riscv_spill_lo(Hi,Lo,_,_).
+riscv_spill_cert_lo(Hi,Lo):- riscv_spill_accepted(Hi), riscv_spill_lo(Hi,Lo,_,_).
 .decl riscv_spill_cert_dest(Hi:address,Dest:address)
 .output riscv_spill_cert_dest
-riscv_spill_cert_dest(Hi,Dest):- riscv_spill_certified(Hi), riscv_spill_lo(Hi,_,_,Dest).
+riscv_spill_cert_dest(Hi,Dest):- riscv_spill_accepted(Hi), riscv_spill_lo(Hi,_,_,Dest).
 
 // A load that reads a frame slot not holding this page on any path: the proof
 // that an equal-address reload of a recoloured slot is not a low half. It

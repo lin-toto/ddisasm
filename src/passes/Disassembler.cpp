@@ -2171,6 +2171,30 @@ PlainDataWords checkAmbiguousDataPointers(AnalysisPassResult &Result,
 void checkRiscvSpilledAuipcEscapes(AnalysisPassResult &Result,
                                    souffle::SouffleProgram &Program)
 {
+    if(auto *Guesses = Program.getRelation("riscv_spill_guess_warning"))
+    {
+        std::map<uint64_t, std::set<std::string>> Records;
+        for(auto &Row : *Guesses)
+        {
+            uint64_t Hi, Lo, Dest;
+            int64_t Slot;
+            std::string Reason;
+            Row >> Hi >> Slot >> Lo >> Dest >> Reason;
+            std::stringstream Item;
+            Item << "slot CFA" << std::showpos << Slot << std::noshowpos
+                 << ", low 0x" << std::hex << Lo << " -> 0x" << Dest
+                 << ", overridden: " << Reason;
+            Records[Hi].insert(Item.str());
+        }
+        for(auto &[Hi, Items] : Records)
+        {
+            std::stringstream Warning;
+            Warning << "guessed RISC-V spill pairing at 0x" << std::hex << Hi;
+            for(auto &Item : Items)
+                Warning << "; " << Item;
+            Result.Warnings.push_back(Warning.str());
+        }
+    }
     auto *Escapes = Program.getRelation("riscv_spilled_auipc_escape");
     if(!Escapes || Escapes->size() == 0)
         return;
