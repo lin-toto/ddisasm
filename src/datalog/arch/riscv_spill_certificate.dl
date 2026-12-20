@@ -58,8 +58,10 @@
 // Under --allow-ambiguous-data-pointers two further assumptions are accepted
 // and reported per site:
 //  W1 An SP-derived address that escapes the function (call argument, stored
-//     value, return value) addresses a C object lying entirely above every
-//     page slot. (Local uses are exact in both modes: see frame aliases.)
+//     value, return value) or is indexed by a register (alias + reg) addresses
+//     a C object lying entirely above every page slot, and every access through
+//     it stays in that object. Copies, constant offsets and direct accesses
+//     are exact in both modes; any other use fails.
 //  W2 DDisasm's own jump-table targets complete a register jump that the
 //     independent table proof did not certify, provided every listed target is
 //     code inside the FDE (all of them are walked).
@@ -293,17 +295,39 @@ riscv_spill_frame_unknown(Beg,EA):-
     !riscv_spill_sp_base_only(EA), !riscv_spill_sp_add(EA,_),
     !riscv_spill_frame_def(Beg,EA,_,_).
 
-// Frame addresses are tracked through register copies. A use is a copy, a
-// memory access at a known CFA range, a comparison, or an escape (call
-// argument, stored value, return value); anything else is unmodelled.
+// Frame addresses are tracked through register copies and constant offsets
+// (addi), exactly, within the frame. A use is a copy, a constant offset, a
+// memory access at a known CFA range, a comparison, an escape (call argument,
+// stored value, return value), or a derived pointer (register + register,
+// e.g. an indexed local array); anything else is unmodelled.
 .decl riscv_spill_alias(Beg:address,EA:address,Reg:register,K:number)
 riscv_spill_alias(Beg,Next,Dst,K):-
     riscv_spill_frame_def(Beg,EA,Dst,K), riscv_spill_spd_edge(Beg,EA,Next).
 riscv_spill_alias(Beg,Next,Dst,K):-
     riscv_spill_alias(Beg,EA,Src,K), riscv_spill_copy(EA,Dst,Src), riscv_spill_spd_edge(Beg,EA,Next).
+riscv_spill_alias(Beg,Next,Dst,K+Off):-
+    riscv_spill_alias(Beg,EA,Src,K), riscv_spill_alias_offset(Beg,EA,Src,K,Dst,Off),
+    riscv_spill_spd_edge(Beg,EA,Next).
 riscv_spill_alias(Beg,Next,Reg,K):-
     riscv_spill_alias(Beg,EA,Reg,K), !riscv_outside_kill(EA,Reg),
     (!arch.call(EA,_); riscv_spill_callee_saved(Reg)), riscv_spill_spd_edge(Beg,EA,Next).
+// addi Dst,Src,Off on an alias, kept exact while the result stays within the
+// frame (a pointer walking out of it is unmodelled).
+.decl riscv_spill_fde_dmin(Beg:address,DMin:number)
+riscv_spill_fde_dmin(Beg,DMin):-
+    riscv_spill_fde(Beg,_), riscv_spill_spd(Beg,_,_), DMin = min D : { riscv_spill_spd(Beg,_,D) }.
+.decl riscv_spill_alias_offset(Beg:address,EA:address,Src:register,K:number,Dst:register,Off:number)
+riscv_spill_alias_offset(Beg,EA,Src,K,Dst,Off):-
+    riscv_spill_alias(Beg,EA,Src,K), arch.reg_arithmetic_operation(EA,Dst,Src,1,Off), Off != 0,
+    Dst != "ZERO", !arch.memory_access(_,EA,_,_,_,_,_,_,_),
+    instruction_get_operation(EA,Operation), (Operation = "ADDI"; Operation = "C.ADDI"),
+    riscv_spill_fde_dmin(Beg,DMin), K+Off >= DMin-64, K+Off <= 64.
+// Dst = alias + register: a pointer into a local object at an unknown index.
+.decl riscv_spill_alias_derive_shape(EA:address,Reg:register)
+riscv_spill_alias_derive_shape(EA,Reg):-
+    riscv_spill_alias(_,EA,Reg,_), instruction_get_operation(EA,Operation),
+    (Operation = "ADD"; Operation = "C.ADD"; Operation = "SH1ADD"; Operation = "SH2ADD";
+     Operation = "SH3ADD"; Operation = "ADD.UW").
 .decl riscv_spill_alias_use(Beg:address,EA:address,Reg:register,K:number,Kind:symbol)
 riscv_spill_alias_use(Beg,EA,Reg,K,"copy"):-
     riscv_spill_alias(Beg,EA,Reg,K), riscv_spill_copy(EA,_,Reg).
@@ -316,10 +340,16 @@ riscv_spill_alias_use(Beg,EA,Reg,K,"access"):-
     riscv_spill_alias(Beg,EA,Reg,K), riscv_spill_alias_access_shape(EA,Reg).
 riscv_spill_alias_use(Beg,EA,Reg,K,"compare"):-
     riscv_spill_alias(Beg,EA,Reg,K), riscv_spill_compare(EA).
+riscv_spill_alias_use(Beg,EA,Reg,K,"offset"):-
+    riscv_spill_alias_offset(Beg,EA,Reg,K,_,_).
+riscv_spill_alias_use(Beg,EA,Reg,K,"derive"):-
+    riscv_spill_alias(Beg,EA,Reg,K), riscv_spill_alias_derive_shape(EA,Reg),
+    !riscv_spill_alias_access_shape(EA,Reg).
 riscv_spill_alias_use(Beg,EA,Reg,K,"unmodelled"):-
     riscv_spill_alias(Beg,EA,Reg,K), basic_reg_def_use.used(EA,Reg,_),
     !riscv_spill_copy(EA,_,Reg), !riscv_spill_alias_escape_shape(EA,Reg),
-    !riscv_spill_alias_access_shape(EA,Reg), !riscv_spill_compare(EA).
+    !riscv_spill_alias_access_shape(EA,Reg), !riscv_spill_compare(EA),
+    !riscv_spill_alias_offset(Beg,EA,Reg,K,_,_), !riscv_spill_alias_derive_shape(EA,Reg).
 .decl riscv_spill_alias_escape_shape(EA:address,Reg:register)
 riscv_spill_alias_escape_shape(EA,Reg):-
     riscv_spill_alias(_,EA,Reg,_),
@@ -778,6 +808,9 @@ riscv_spill_cert_fail(Hi,EA,"frame address of unknown extent"):-
 riscv_spill_cert_fail(Hi,EA,"frame address escapes the function"):-
     !option("allow-ambiguous-data-pointers"),
     riscv_spill_cert_seed(Hi,_,_,Beg,_), riscv_spill_alias_use(Beg,EA,_,_,"escape").
+riscv_spill_cert_fail(Hi,EA,"frame address indexed by a register"):-
+    !option("allow-ambiguous-data-pointers"),
+    riscv_spill_cert_seed(Hi,_,_,Beg,_), riscv_spill_alias_use(Beg,EA,_,_,"derive").
 riscv_spill_cert_fail(Hi,EA,"frame address used in arithmetic or an unmodelled way"):-
     riscv_spill_cert_seed(Hi,_,_,Beg,_), riscv_spill_alias_use(Beg,EA,_,_,"unmodelled").
 riscv_spill_cert_fail(Hi,EA,"page slot read through a frame alias"):-
@@ -785,7 +818,8 @@ riscv_spill_cert_fail(Hi,EA,"page slot read through a frame alias"):-
     riscv_spill_alias_mem(Beg,EA,"LOAD",Other,Width),
     Other < C+8, C < Other+as(Width,number).
 riscv_spill_cert_fail(Hi,EA,"escaped frame address may reach the spill slot"):-
-    riscv_spill_cert_seed(Hi,_,_,Beg,_), riscv_spill_alias_use(Beg,EA,_,K,"escape"),
+    riscv_spill_cert_seed(Hi,_,_,Beg,_), riscv_spill_alias_use(Beg,EA,_,K,Kind),
+    (Kind = "escape"; Kind = "derive"),
     riscv_spill_tracked_slot(Hi,C), K < C+8.
 
 //===----------------------------------------------------------------------===//
@@ -827,6 +861,33 @@ riscv_spill_walk_incomplete(Hi):-
 riscv_spill_cert_nonpage_read(Hi,EARead):-
     riscv_spill_cert_seed(Hi,_,_,Beg,_), !riscv_spill_walk_incomplete(Hi),
     riscv_spill_frame_mem(Beg,EARead,"LOAD",_,C,_), !riscv_spill_sv(Hi,C,EARead).
+// No page slot is live at the load at all.
+riscv_spill_cert_nonpage_read(Hi,EARead):-
+    riscv_spill_cert_seed(Hi,_,_,Beg,_), !riscv_spill_walk_incomplete(Hi),
+    riscv_spill_ld64(EARead), riscv_spill_node(Beg,EARead), !riscv_spill_slot_live(Hi,EARead).
+// Opt-in (W1): when every frame address of the function is a tracked alias
+// whose escapes and indexed uses lie above this AUIPC's page slots, a register
+// derived from SP by untracked arithmetic comes from such an indexed address,
+// and its accesses stay in an object above the page slots.
+.decl riscv_spill_w1_holds(Hi:address)
+riscv_spill_w1_holds(Hi):-
+    option("allow-ambiguous-data-pointers"), riscv_spill_cert_seed(Hi,_,_,Beg,_),
+    !riscv_spill_frame_unknown_any(Beg), !riscv_spill_alias_unmodelled_any(Beg),
+    !riscv_spill_w1_below(Hi).
+.decl riscv_spill_frame_unknown_any(Beg:address)
+riscv_spill_frame_unknown_any(Beg):- riscv_spill_frame_unknown(Beg,_).
+.decl riscv_spill_alias_unmodelled_any(Beg:address)
+riscv_spill_alias_unmodelled_any(Beg):- riscv_spill_alias_use(Beg,_,_,_,"unmodelled").
+.decl riscv_spill_w1_below(Hi:address)
+riscv_spill_w1_below(Hi):-
+    riscv_spill_cert_seed(Hi,_,_,Beg,_), riscv_spill_alias_use(Beg,_,_,K,Kind),
+    (Kind = "escape"; Kind = "derive"), riscv_spill_tracked_slot(Hi,C), K < C+8.
+riscv_spill_cert_nonpage_read(Hi,EARead):-
+    riscv_spill_w1_holds(Hi), riscv_spill_cert_seed(Hi,_,_,Beg,_),
+    riscv_spill_load_unknown(Beg,EARead,_),
+    arch.memory_access("LOAD",EARead,_,_,_,Base,"NONE",_,_), !arch.stack_pointer(Base).
+.decl riscv_spill_slot_live(Hi:address,EA:address)
+riscv_spill_slot_live(Hi,EA):- riscv_spill_sv(Hi,_,EA).
 
 // Opt-in evidence: every waived site of a certified AUIPC.
 .decl riscv_spill_cert_optin(Hi:address,EA:address,Reason:symbol)
@@ -834,6 +895,9 @@ riscv_spill_cert_nonpage_read(Hi,EARead):-
 riscv_spill_cert_optin(Hi,EA,"frame address escapes above spilled AUIPC slot"):-
     riscv_spill_certified(Hi), riscv_spill_cert_seed(Hi,_,_,Beg,_),
     riscv_spill_alias_use(Beg,EA,_,_,"escape").
+riscv_spill_cert_optin(Hi,EA,"indexed frame address above spilled AUIPC slot"):-
+    riscv_spill_certified(Hi), riscv_spill_cert_seed(Hi,_,_,Beg,_),
+    riscv_spill_alias_use(Beg,EA,_,_,"derive").
 riscv_spill_cert_optin(Hi,EA,"unproved jump table in spilled AUIPC function"):-
     riscv_spill_certified(Hi), riscv_spill_cert_seed(Hi,_,_,Beg,_),
     riscv_spill_table_ok(Beg,EA).

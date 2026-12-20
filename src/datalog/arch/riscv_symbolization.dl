@@ -1734,6 +1734,12 @@ riscv_legacy_override_warning(Hi,Lo,EA,Reason):-
     riscv_spill_cert_optin(Hi,EA,Reason), riscv_spill_cert_lo(Hi,Lo).
 riscv_legacy_override_warning(Hi,Hi,EA,Reason):-
     riscv_spill_cert_optin(Hi,EA,Reason), !riscv_spill_has_cert_lo(Hi).
+// An equal-address reload candidate of an uncertified AUIPC that W1 waived.
+riscv_legacy_override_warning(Hi,Lo,EARead,"frame-derived load assumed outside spilled AUIPC slots"):-
+    riscv_spill_offset_only(Hi,Lo,EARead), !riscv_spill_certified(Hi),
+    riscv_spill_w1_holds(Hi), riscv_spill_cert_seed(Hi,_,_,Beg,_),
+    riscv_spill_load_unknown(Beg,EARead,_),
+    arch.memory_access("LOAD",EARead,_,_,_,Base,"NONE",_,_), !arch.stack_pointer(Base).
 
 // One physical HI is one relocation group. A genuine operand conflict on
 // one member cannot leave another inferred member relocating that same HI.
