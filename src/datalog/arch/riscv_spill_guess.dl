@@ -29,24 +29,50 @@ riscv_spill_guess_refusal(Hi,EA,Reason):-
     option("riscv-spill-guess"), riscv_spill_cert_fail(Hi,EA,Reason),
     !riscv_spill_guess_waived(Hi,EA,Reason).
 
-// Require an actual object, with the full memory access contained in it.
-// ADDI consumers are conservatively refused until derived uses are checked.
+// Memory consumers must fit completely; an ADDI consumer materializes one
+// pointer inside the section. Its subsequent pointer uses need no page proof.
+.decl riscv_spill_guess_extent(Hi:address,Lo:address,Width:unsigned)
+riscv_spill_guess_extent(Hi,Lo,Width):-
+    option("riscv-spill-guess"), riscv_spill_lo(Hi,Lo,Reg,_),
+    riscv_spill_mem(Lo,_,_,Reg,_,Width).
+riscv_spill_guess_extent(Hi,Lo,1):-
+    option("riscv-spill-guess"), riscv_spill_lo(Hi,Lo,_,_),
+    instruction_get_operation(Lo,"ADDI").
+.decl riscv_spill_guess_section(Hi:address,Lo:address,Beg:address,End:address,Name:symbol)
+riscv_spill_guess_section(Hi,Lo,Beg,End,Name):-
+    riscv_spill_guess_extent(Hi,Lo,Width), riscv_spill_lo(Hi,Lo,_,Dest),
+    loaded_section(Beg,End,Name), regular_data_section(Name),
+    !section_property(Name,"Executable"), !section_property(Name,"ThreadLocal"),
+    Beg <= Dest, Dest < End, Dest+Width > Dest, Dest+Width <= End.
+riscv_spill_guess_refusal(Hi,Lo,"no containing data section for full access"):-
+    option("riscv-spill-guess"), riscv_spill_lo(Hi,Lo,_,_),
+    !riscv_spill_guess_section(Hi,Lo,_,_,_).
+riscv_spill_guess_refusal(Hi,Lo,"low halves complete different sections"):-
+    riscv_spill_guess_section(Hi,Lo,_,_,Name),
+    riscv_spill_guess_section(Hi,_,_,_,Other), Name != Other.
+
+// Observational counterfactuals for the census: these do not affect acceptance.
+// With ADDI enabled but object bounds retained, a pointer needs one byte inside
+// a sized object. This separates ADDI-only, section-only, and joint recoveries.
 .decl riscv_spill_guess_object(Hi:address,Lo:address,Beg:address,End:address)
 riscv_spill_guess_object(Hi,Lo,Beg,End):-
-    option("riscv-spill-guess"), riscv_spill_lo(Hi,Lo,Reg,Dest),
-    riscv_spill_mem(Lo,_,_,Reg,_,Width),
+    riscv_spill_guess_extent(Hi,Lo,Width), riscv_spill_lo(Hi,Lo,_,Dest),
     defined_symbol(Beg,Size,"OBJECT",_,_,_,_,_,_), Size > 0,
-    End = Beg+Size, End > Beg, Beg <= Dest, Dest < End, Dest+Width > Dest, Dest+Width <= End,
-    loaded_section(SBeg,SEnd,Section), SBeg <= Beg, End <= SEnd,
-    regular_data_section(Section), !section_property(Section,"Executable"),
-    !section_property(Section,"ThreadLocal").
-riscv_spill_guess_refusal(Hi,Lo,"no containing data object for full access"):-
-    option("riscv-spill-guess"), riscv_spill_lo(Hi,Lo,_,_),
+    End = Beg+Size, End > Beg, Beg <= Dest, Dest < End,
+    Dest+Width > Dest, Dest+Width <= End,
+    riscv_spill_guess_section(Hi,Lo,SBeg,SEnd,_), SBeg <= Beg, End <= SEnd.
+.decl riscv_spill_guess_requires(Hi:address,Change:symbol)
+.output riscv_spill_guess_requires
+riscv_spill_guess_requires(Hi,"section bounds"):-
+    riscv_spill_guessed(Hi), riscv_spill_lo(Hi,Lo,_,_),
     !riscv_spill_guess_object(Hi,Lo,_,_).
-riscv_spill_guess_refusal(Hi,Lo,"low halves do not share one object"):-
-    riscv_spill_guess_object(Hi,Lo,Beg,End),
+riscv_spill_guess_requires(Hi,"section bounds"):-
+    riscv_spill_guessed(Hi), riscv_spill_guess_object(Hi,_,Beg,End),
     riscv_spill_guess_object(Hi,_,OtherBeg,OtherEnd),
     (Beg != OtherBeg; End != OtherEnd).
+riscv_spill_guess_requires(Hi,"ADDI lows"):-
+    riscv_spill_guessed(Hi), riscv_spill_lo(Hi,Lo,_,_),
+    instruction_get_operation(Lo,"ADDI").
 
 // Check every reload while the page is live, including unused reloads.
 // NS covers entry values and all known overlapping SP/frame-alias stores.
