@@ -23,34 +23,18 @@ riscv_spill_guess_waived(Hi,EA,Reason):-
 riscv_spill_guess_waived(Hi,EA,"register jump without certified targets"):-
     riscv_spill_cert_seed(Hi,_,_,Beg,_), riscv_spill_guess_table(Beg,EA).
 
-// Keep the original missing-pair failure for ADDI rows introduced only by the
-// opt-in spill path. Otherwise recognizing the pair could turn it into a
-// strict certificate and bypass section bounds and the required warning.
-.decl riscv_spill_guess_new_addi(Hi:address,Lo:address)
-riscv_spill_guess_new_addi(Hi,Lo):-
-    option("riscv-spill-guess"), instruction_get_operation(Lo,"ADDI"),
-    riscv_spilled_split_candidate(Hi,Lo,2,_,_,_,_), riscv_auipc(Hi,Reg,_),
-    !riscv_auipc_split_use(Hi,Reg,Lo).
-riscv_spill_cert_fail(Hi,Lo,"low half not recognised as a split pair"):-
-    riscv_spill_guess_new_addi(Hi,Lo).
-riscv_spill_guess_waived(Hi,Lo,"low half not recognised as a split pair"):-
-    riscv_spill_guess_new_addi(Hi,Lo).
-
 .decl riscv_spill_guess_refusal(Hi:address,EA:address,Reason:symbol)
 .output riscv_spill_guess_refusal
 riscv_spill_guess_refusal(Hi,EA,Reason):-
     option("riscv-spill-guess"), riscv_spill_cert_fail(Hi,EA,Reason),
     !riscv_spill_guess_waived(Hi,EA,Reason).
 
-// Memory consumers must fit completely; an ADDI consumer materializes one
-// pointer inside the section. Its subsequent pointer uses need no page proof.
+// Only memory consumers qualify. Address-producing ADDI lows can anchor an
+// end sentinel or biased pointer to an adjacent section after relayout.
 .decl riscv_spill_guess_extent(Hi:address,Lo:address,Width:unsigned)
 riscv_spill_guess_extent(Hi,Lo,Width):-
     option("riscv-spill-guess"), riscv_spill_lo(Hi,Lo,Reg,_),
     riscv_spill_mem(Lo,_,_,Reg,_,Width).
-riscv_spill_guess_extent(Hi,Lo,1):-
-    option("riscv-spill-guess"), riscv_spill_lo(Hi,Lo,_,_),
-    instruction_get_operation(Lo,"ADDI").
 .decl riscv_spill_guess_section(Hi:address,Lo:address,Beg:address,End:address,Name:symbol)
 riscv_spill_guess_section(Hi,Lo,Beg,End,Name):-
     riscv_spill_guess_extent(Hi,Lo,Width), riscv_spill_lo(Hi,Lo,_,Dest),
@@ -65,8 +49,7 @@ riscv_spill_guess_refusal(Hi,Lo,"low halves complete different sections"):-
     riscv_spill_guess_section(Hi,_,_,_,Other), Name != Other.
 
 // Observational counterfactuals for the census: these do not affect acceptance.
-// With ADDI enabled but object bounds retained, a pointer needs one byte inside
-// a sized object. This separates ADDI-only, section-only, and joint recoveries.
+// Record which memory-low guesses need section rather than sized-object bounds.
 .decl riscv_spill_guess_object(Hi:address,Lo:address,Beg:address,End:address)
 riscv_spill_guess_object(Hi,Lo,Beg,End):-
     riscv_spill_guess_extent(Hi,Lo,Width), riscv_spill_lo(Hi,Lo,_,Dest),
@@ -83,9 +66,6 @@ riscv_spill_guess_requires(Hi,"section bounds"):-
     riscv_spill_guessed(Hi), riscv_spill_guess_object(Hi,_,Beg,End),
     riscv_spill_guess_object(Hi,_,OtherBeg,OtherEnd),
     (Beg != OtherBeg; End != OtherEnd).
-riscv_spill_guess_requires(Hi,"ADDI lows"):-
-    riscv_spill_guessed(Hi), riscv_spill_lo(Hi,Lo,_,_),
-    instruction_get_operation(Lo,"ADDI").
 
 // Check every reload while the page is live, including unused reloads.
 // NS covers entry values and all known overlapping SP/frame-alias stores.
