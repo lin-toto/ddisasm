@@ -516,24 +516,14 @@ riscv_upper_value(EAHi,Reg,EAHi):-
 // A value that reaches a use through a reload of an AUIPC spill slot is also
 // the AUIPC's value (recursive through copies and further spills).  A slot
 // whose other reaching stores are not the same AUIPC is rejected by the
-// low-level ambiguity checks; see riscv_spilled_other_def.
+// low-level ambiguity checks; see riscv_spilled_other_def. Only a reload that
+// stack def-use links to the spill carries the AUIPC's provenance: an equal
+// SP offset alone may name a recoloured slot (riscv_spill_offset_only).
 .decl riscv_benign_reload(EAHi:address, EARead:address, Reg:register)
 riscv_benign_reload(EAHi,EARead,Reg):-
-    arch.memory_access("LOAD",EARead,_,_,Reg,Base,"NONE",_,LoadPos),
+    arch.memory_access("LOAD",EARead,_,_,Reg,_,"NONE",_,_),
     riscv_auipc_spill(EAHi,EAStore,StoreVar,_),
-    (
-        stack_def_use.def_used(EAStore,StoreVar,EARead,_,_)
-        ;
-        (
-            arch.stack_pointer(Base);
-            arch.frame_pointer(Base)
-        ),
-        StoreVar = [_,StorePos],
-        StorePos = LoadPos,
-        riscv_spill_function(EAHi,EAStore,Beg,End,_),
-        EARead >= Beg,
-        EARead < End
-    ).
+    stack_def_use.def_used(EAStore,StoreVar,EARead,_,_).
 
 // A reaching register definition that is not provably the same AUIPC value.
 .decl riscv_bad_reg_def(EAHi:address, Reg:register, EALo:address)
@@ -581,21 +571,9 @@ riscv_auipc_spill(EAHi,EAStore,[StoreBase,StorePos],Reg):-
 // keeps the relation small on spill-heavy libraries.
 .decl riscv_spilled_reload(EARead:address, Reg:register)
 riscv_spilled_reload(EARead,Reg):-
-    riscv_auipc_spill(EAHi,EAStore,StoreVar,_),
-    arch.memory_access("LOAD",EARead,_,_,Reg,Base,"NONE",_,LoadPos),
-    (
-        stack_def_use.def_used(EAStore,StoreVar,EARead,_,_)
-        ;
-        (
-            arch.stack_pointer(Base);
-            arch.frame_pointer(Base)
-        ),
-        StoreVar = [_,StorePos],
-        StorePos = LoadPos,
-        riscv_spill_function(EAHi,EAStore,Beg,End,_),
-        EARead >= Beg,
-        EARead < End
-    ).
+    riscv_auipc_spill(_,EAStore,StoreVar,_),
+    arch.memory_access("LOAD",EARead,_,_,Reg,_,"NONE",_,_),
+    stack_def_use.def_used(EAStore,StoreVar,EARead,_,_).
 
 riscv_reload_value(EARead,LoadReg,LoadReg,EARead):-
     riscv_spilled_reload(EARead,LoadReg).
@@ -733,7 +711,6 @@ riscv_ambiguous_split_hi(EAHi):-
 // that the symbolizer still left numeric.
 riscv_spilled_auipc_escape(EAHi,EALo,Reason):-
     riscv_spilled_split_candidate(EAHi,EALo,_,_,_,_,_),
-    !riscv_spill_cert_excluded(EAHi,EALo),
     !riscv_spilled_auipc_ambiguous_use(EAHi,_,EALo),
     !riscv_ambiguous_split_hi(EAHi),
     (
@@ -743,52 +720,177 @@ riscv_spilled_auipc_escape(EAHi,EALo,Reason):-
     ),
     Reason = "spilled AUIPC pair remained numeric".
 
-// The former offset-only reload match, kept as a refusal input only (it is
-// computed after split-load pairing, so it may negate stack def-use): a same-FDE
-// reload at the spill offset that stack def-use does not link, whose value
-// reaches a memory access. Refuse unless the spill certificate holds, which
-// accounts for every read of the slot on the complete graph.
-.decl riscv_spill_offset_only(EAHi:address,EALo:address,EARead:address)
-riscv_spill_offset_only(EAHi,EALo,EARead):-
-    riscv_spill_function(EAHi,EAStore,Beg,End,StoreVar),
-    arch.memory_access("LOAD",EARead,_,_,LoadReg,LoadBase,"NONE",_,LoadPos),
-    LoadVar = [LoadBase,LoadPos], LoadReg != "ZERO",
-    EARead >= Beg, EARead < End,
-    // Same base register as the spill: a load at the same offset from another
-    // register (for example a list node in S0) is no evidence of a reload.
-    StoreVar = [StoreBase,StorePos], StorePos = LoadPos, StoreBase = LoadBase,
-    !stack_def_use.def_used(EAStore,StoreVar,EARead,LoadVar,_),
-    riscv_reload_value(EARead,LoadReg,LowReg,LowDef),
-    (
-        arch.memory_access("LOAD",EALo,_,_,_,LowReg,"NONE",_,Offset)
-        ;
-        arch.memory_access("STORE",EALo,_,_,_,LowReg,"NONE",_,Offset)
-    ),
-    reg_def_use.def_used(LowDef,LowReg,EALo,_),
-    // The same destination filter the former pairing applied.
-    riscv_auipc(EAHi,_,Base), Dest = as(as(Base,number)+Offset,address),
-    (
-        code(Dest)
-        ;
-        data_segment(DBeg,DEnd), Dest >= DBeg, Dest <= DEnd
-        ;
-        symbol(Dest,_,_,_,_,_,_,_,_), Dest != 0
-        ;
-        bss_section_limits(DBeg,DEnd), Dest >= DBeg, Dest <= DEnd
-    ).
-riscv_spilled_auipc_escape(EAHi,EALo,"offset-only reload of a spilled AUIPC slot not proven"):-
-    riscv_spill_offset_only(EAHi,EALo,_), !riscv_spill_certified(EAHi),
-    !riscv_split_load(EAHi,EALo,_,_).
+// Equal-address reloads that stack def-use does not link to a spill. The spill
+// and the load are compared by their CFA offset (riscv_spill_certificate.dl: SP
+// delta from the FDE start, or a frame alias). Where the spill's offset is
+// unknown, every 8-byte frame load counts; where only the load's is unknown (SP
+// at an unknown delta, or a register derived from SP by untracked arithmetic),
+// it counts too. Such a reload whose value reaches a memory operand refuses the
+// lift unless the AUIPC is certified (the final check below then applies).
+// Computed after split-load pairing; it never creates a pair.
+.decl riscv_spill_ld64(EA:address)
+riscv_spill_ld64(EA):-
+    riscv_spill_node(_,EA), instruction_get_operation(EA,Operation),
+    (Operation = "LD"; Operation = "C.LD"; Operation = "C.LDSP").
+.decl riscv_spill_store_cfa(EAHi:address,EAStore:address,C:number)
+riscv_spill_store_cfa(EAHi,EAStore,D+Pos):-
+    riscv_spill_function(EAHi,EAStore,Beg,_,[Base,Pos]), arch.stack_pointer(Base),
+    riscv_spill_spd1(Beg,EAStore,D).
+riscv_spill_store_cfa(EAHi,EAStore,K+Pos):-
+    riscv_spill_function(EAHi,EAStore,Beg,_,[Base,Pos]), !arch.stack_pointer(Base),
+    riscv_spill_alias(Beg,EAStore,Base,K).
+.decl riscv_spill_load_cfa(Beg:address,EARead:address,LoadReg:register,C:number)
+riscv_spill_load_cfa(Beg,EARead,LoadReg,D+Disp):-
+    riscv_spill_node(Beg,EARead), riscv_spill_ld64(EARead),
+    arch.memory_access("LOAD",EARead,_,_,LoadReg,Base,"NONE",_,Disp), arch.stack_pointer(Base),
+    riscv_spill_spd1(Beg,EARead,D), LoadReg != "ZERO".
+riscv_spill_load_cfa(Beg,EARead,LoadReg,K+Disp):-
+    riscv_spill_node(Beg,EARead), riscv_spill_ld64(EARead),
+    arch.memory_access("LOAD",EARead,_,_,LoadReg,Base,"NONE",_,Disp), !arch.stack_pointer(Base),
+    riscv_spill_alias(Beg,EARead,Base,K), LoadReg != "ZERO".
+.decl riscv_spill_load_unknown(Beg:address,EARead:address,LoadReg:register)
+riscv_spill_load_unknown(Beg,EARead,LoadReg):-
+    riscv_spill_node(Beg,EARead), riscv_spill_ld64(EARead),
+    arch.memory_access("LOAD",EARead,_,_,LoadReg,Base,"NONE",_,_), LoadReg != "ZERO",
+    (arch.stack_pointer(Base), !riscv_spill_spd1(Beg,EARead,_);
+     !arch.stack_pointer(Base), riscv_spill_taint(Beg,EARead,Base), !riscv_spill_alias(Beg,EARead,Base,_)).
+.decl riscv_spill_oo_read(EAHi:address,EAStore:address,EARead:address,LoadReg:register)
+riscv_spill_oo_read(EAHi,EAStore,EARead,LoadReg):-
+    riscv_spill_store_cfa(EAHi,EAStore,C), riscv_spill_function(EAHi,EAStore,Beg,_,_),
+    riscv_spill_load_cfa(Beg,EARead,LoadReg,C).
+riscv_spill_oo_read(EAHi,EAStore,EARead,LoadReg):-
+    riscv_spill_function(EAHi,EAStore,Beg,_,_), riscv_spill_store_cfa(EAHi,EAStore,_),
+    riscv_spill_load_unknown(Beg,EARead,LoadReg).
+riscv_spill_oo_read(EAHi,EAStore,EARead,LoadReg):-
+    riscv_spill_function(EAHi,EAStore,Beg,_,_), !riscv_spill_store_cfa(EAHi,EAStore,_),
+    (riscv_spill_load_cfa(Beg,EARead,LoadReg,_); riscv_spill_load_unknown(Beg,EARead,LoadReg)).
 
-// Fail-safe for the certificate: every certified low half and its AUIPC must
-// carry an expression; otherwise refuse (never a silent numeric operand).
-riscv_spilled_auipc_escape(EAHi,EALo,"certified spilled AUIPC pair remained numeric"):-
-    riscv_spill_cert_lo(EAHi,EALo),
+// Registers that may hold an address derived from SP by any arithmetic.
+.decl riscv_spill_taint(Beg:address,EA:address,Reg:register)
+riscv_spill_taint(Beg,Next,Dst):-
+    riscv_spill_node(Beg,EA), riscv_outside_kill(EA,Dst), Dst != "SP", !arch.call(EA,_),
+    !arch.memory_access("LOAD",EA,_,_,_,_,_,_,_),
+    basic_reg_def_use.used(EA,Src,_),
+    (Src = "SP"; riscv_spill_taint(Beg,EA,Src)),
+    riscv_spill_spd_edge(Beg,EA,Next).
+riscv_spill_taint(Beg,Next,Reg):-
+    riscv_spill_taint(Beg,EA,Reg), !riscv_outside_kill(EA,Reg), riscv_spill_spd_edge(Beg,EA,Next).
+
+.decl riscv_spill_oo_value(EARead:address,LoadReg:register,Reg:register,Def:address)
+riscv_spill_oo_value(EARead,LoadReg,LoadReg,EARead):-
+    riscv_spill_oo_read(_,_,EARead,LoadReg).
+riscv_spill_oo_value(EARead,LoadReg,Dst,EACopy):-
+    riscv_spill_oo_value(EARead,LoadReg,Src,EADef),
+    reg_def_use.def_used(EADef,Src,EACopy,_),
     (
-        !symbolic_expr(EAHi,_,_,_), !symbol_minus_symbol(EAHi,_,_,_,_,_)
+        arch.move_reg_reg(EACopy,Dst,Src),
+        instruction_get_operation(EACopy,Operation),
+        (Operation = "MV"; Operation = "C.MV")
         ;
-        !symbolic_expr(EALo,_,_,_), !symbol_minus_symbol(EALo,_,_,_,_,_)
+        arch.reg_arithmetic_operation(EACopy,Dst,Src,1,0),
+        instruction_get_operation(EACopy,Operation),
+        (Operation = "ADDI"; Operation = "C.ADDI")
+    ),
+    Dst != "ZERO",
+    EACopy > EADef.
+
+.decl riscv_spill_offset_only(EAHi:address,EALo:address,EARead:address)
+// A reload that stack def-use links to any spill of the same AUIPC is a known
+// reload: split-load pairing and its ambiguity checks handle it.
+.decl riscv_spill_hi_linked_read(EAHi:address,EARead:address)
+riscv_spill_hi_linked_read(EAHi,EARead):-
+    riscv_auipc_spill(EAHi,EAStore,_,_), stack_def_use.def_used(EAStore,_,EARead,_,_).
+riscv_spill_offset_only(EAHi,EALo,EARead):-
+    riscv_spill_oo_read(EAHi,_,EARead,LoadReg),
+    !riscv_spill_hi_linked_read(EAHi,EARead),
+    riscv_spill_oo_value(EARead,LoadReg,LowReg,LowDef),
+    (
+        arch.memory_access("LOAD",EALo,_,_,_,LowReg,"NONE",_,_)
+        ;
+        arch.memory_access("STORE",EALo,_,_,_,LowReg,"NONE",_,_)
+    ),
+    reg_def_use.def_used(LowDef,LowReg,EALo,_).
+riscv_spilled_auipc_escape(EAHi,EALo,"offset-only reload of a spilled AUIPC slot not proven"):-
+    riscv_spill_offset_only(EAHi,EALo,EARead), !riscv_spill_certified(EAHi),
+    !riscv_spill_cert_nonpage_read(EAHi,EARead), !riscv_split_load(EAHi,EALo,_,_).
+
+// Final check for a certified AUIPC: every low half linked to it by any
+// relation (split-load row, register def-use, stack def-use, certificate, or an
+// equal-address reload the certificate does not prove to read another value)
+// must carry %pcrel_lo of this AUIPC's anchor, with PCREL/LO attributes, and
+// the AUIPC must carry %pcrel_hi of the certified address (not GOT/TPREL/PLT).
+// Anything else refuses the lift (riscv_spilled_auipc_escape is fatal in C++).
+.decl riscv_spill_has_cert_lo(Hi:address)
+riscv_spill_has_cert_lo(Hi):- riscv_spill_cert_lo(Hi,_).
+.decl riscv_spill_linked_low(Hi:address,Lo:address,Via:symbol)
+.output riscv_spill_linked_low
+riscv_spill_linked_low(Hi,Lo,"split-load row"):-
+    riscv_spill_certified(Hi), riscv_split_load(Hi,Lo,_,_).
+riscv_spill_linked_low(Hi,Lo,"register def-use"):-
+    riscv_spill_certified(Hi), riscv_auipc_split_use(Hi,Reg,Lo),
+    (
+        arch.memory_access("LOAD",Lo,_,_,_,Reg,"NONE",_,_)
+        ;
+        arch.memory_access("STORE",Lo,_,_,Value,Reg,"NONE",_,_), Value != Reg
+        ;
+        instruction_get_operation(Lo,"ADDI"),
+        arch.reg_arithmetic_operation(Lo,_,Reg,1,Disp), Disp != 0
     ).
+riscv_spill_linked_low(Hi,Lo,"stack def-use"):-
+    riscv_spill_certified(Hi), riscv_spilled_split_candidate(Hi,Lo,_,_,_,_,_).
+riscv_spill_linked_low(Hi,Lo,"certificate"):-
+    riscv_spill_cert_lo(Hi,Lo).
+riscv_spill_linked_low(Hi,Lo,"equal-address reload"):-
+    riscv_spill_certified(Hi), riscv_spill_offset_only(Hi,Lo,EARead),
+    !riscv_spill_cert_nonpage_read(Hi,EARead).
+
+.decl riscv_spill_hi_emitted(Hi:address)
+riscv_spill_hi_emitted(Hi):-
+    riscv_spill_cert_dest(Hi,Dest),
+    instruction_immediate_offset(Hi,1,Off,_),
+    symbolic_expr(Hi+Off,_,Sym,Add), symbolic_expr_symbol_address(Hi+Off,1,Sym,SymEA),
+    as(SymEA,number)+Add = as(Dest,number),
+    symbolic_operand_attribute(Hi,1,"PCREL"), symbolic_operand_attribute(Hi,1,"HI"),
+    !symbolic_operand_attribute(Hi,1,"GOT"), !symbolic_operand_attribute(Hi,1,"TPREL"),
+    !symbolic_operand_attribute(Hi,1,"PLT"),
+    !symbol_minus_symbol(Hi+Off,_,_,_,_,_).
+.decl riscv_spill_hi_conflict(Hi:address)
+riscv_spill_hi_conflict(Hi):-
+    riscv_spill_cert_dest(Hi,Dest),
+    instruction_immediate_offset(Hi,1,Off,_),
+    symbolic_expr(Hi+Off,_,Sym,Add), symbolic_expr_symbol_address(Hi+Off,1,Sym,SymEA),
+    as(SymEA,number)+Add != as(Dest,number).
+.decl riscv_spill_lo_emitted(Hi:address,Lo:address)
+riscv_spill_lo_emitted(Hi,Lo):-
+    riscv_spill_certified(Hi), riscv_split_load(Hi,Lo,IndexLo,_),
+    (
+        instruction_immediate_offset(Lo,IndexLo,Off,_)
+        ;
+        instruction_displacement_offset(Lo,IndexLo,Off,_)
+    ),
+    riscv_pcrel_anchor_symbol(Hi,Sym),
+    symbolic_expr(Lo+Off,_,Sym,0), symbolic_expr_symbol_address(Lo+Off,1,Sym,Hi),
+    symbolic_operand_attribute(Lo,IndexLo,"PCREL"), symbolic_operand_attribute(Lo,IndexLo,"LO"),
+    !symbol_minus_symbol(Lo+Off,_,_,_,_,_).
+.decl riscv_spill_lo_conflict(Hi:address,Lo:address)
+riscv_spill_lo_conflict(Hi,Lo):-
+    riscv_spill_lo_emitted(Hi,Lo), riscv_split_load(Hi,Lo,IndexLo,_),
+    (
+        instruction_immediate_offset(Lo,IndexLo,Off,_)
+        ;
+        instruction_displacement_offset(Lo,IndexLo,Off,_)
+    ),
+    riscv_pcrel_anchor_symbol(Hi,Sym),
+    symbolic_expr(Lo+Off,_,Other,_), Other != Sym.
+
+riscv_spilled_auipc_escape(Hi,Hi,"certified spilled AUIPC lacks %pcrel_hi of its certified address"):-
+    riscv_spill_has_cert_lo(Hi), !riscv_spill_hi_emitted(Hi).
+riscv_spilled_auipc_escape(Hi,Hi,"certified spilled AUIPC carries a second expression"):-
+    riscv_spill_hi_conflict(Hi).
+riscv_spilled_auipc_escape(Hi,Lo,"low half linked to a certified spilled AUIPC lacks its %pcrel_lo"):-
+    riscv_spill_linked_low(Hi,Lo,_), !riscv_spill_lo_emitted(Hi,Lo).
+riscv_spilled_auipc_escape(Hi,Lo,"low half of a certified spilled AUIPC carries a second expression"):-
+    riscv_spill_lo_conflict(Hi,Lo).
 
 .decl riscv_absolute_split_load(EAHi:address,EALo:address,IndexLo:operand_index,Dest:address)
 
@@ -1206,10 +1308,8 @@ custom_symbolic_expr_operand(EALo,IndexLo):-
 labeled_ea(EAHi):-
     riscv_split_load(EAHi,_,_,_).
 
-// A row the spill certificate proved is not a low half names no address.
 labeled_ea(Dest):-
-    riscv_split_load(EAHi,EALo,_,Dest),
-    !riscv_spill_cert_excluded(EAHi,EALo).
+    riscv_split_load(_,_,_,Dest).
 
 labeled_ea(Dest):-
     riscv_symbolic_absolute_split_load(_,_,_,Dest).
@@ -1628,9 +1728,12 @@ riscv_legacy_override_warning(Hi,Lo,EA,Reason):-
     riscv_legacy_exported_operand(Hi), riscv_legacy_exported_operand(Lo),
     (final_code_in_refined_block(Hi,_); final_code_in_refined_block(Lo,_)),
     riscv_outside_legacy_raw_hi_escape(Hi,EA,Reason).
-// Spill certificates that relied on --allow-ambiguous-data-pointers.
+// Spill certificates that relied on --allow-ambiguous-data-pointers: every
+// waived site, against every certified low half (or the HI itself).
 riscv_legacy_override_warning(Hi,Lo,EA,Reason):-
     riscv_spill_cert_optin(Hi,EA,Reason), riscv_spill_cert_lo(Hi,Lo).
+riscv_legacy_override_warning(Hi,Hi,EA,Reason):-
+    riscv_spill_cert_optin(Hi,EA,Reason), !riscv_spill_has_cert_lo(Hi).
 
 // One physical HI is one relocation group. A genuine operand conflict on
 // one member cannot leave another inferred member relocating that same HI.
