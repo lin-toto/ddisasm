@@ -624,6 +624,10 @@ riscv_spilled_split_candidate(EAHi,EALo,IndexLo,Dest,EAStore,EARead,LoadVar):-
         arch.memory_access("LOAD",EALo,IndexLo,_,_,LowReg,"NONE",_,Offset)
         ;
         arch.memory_access("STORE",EALo,_,IndexLo,_,LowReg,"NONE",_,Offset)
+        ;
+        option("riscv-spill-guess"), instruction_get_operation(EALo,"ADDI"),
+        arch.reg_arithmetic_operation(EALo,_,LowReg,1,Offset),
+        !arch.memory_access(_,EALo,_,_,_,_,_,_,_), IndexLo = 2
     ),
     reg_def_use.def_used(LowDef,LowReg,EALo,_),
     riscv_auipc(EAHi,_,Base),
