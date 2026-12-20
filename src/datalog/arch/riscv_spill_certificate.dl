@@ -127,11 +127,11 @@ riscv_spill_fde(Beg,End):- riscv_spill_cert_seed(_,_,_,Beg,End).
 .decl riscv_spill_callee1_fde(Beg:address,End:address)
 riscv_spill_callee1_fde(Beg,End):-
     riscv_spill_cert_seed(_,_,_,SBeg,SEnd), code(Call), SBeg <= Call, Call < SEnd,
-    arch.call(Call,_), riscv_outside_direct_call(Call,Beg), fde_addresses(Beg,End), code(Beg).
+    arch.call(Call,_), riscv_spill_call_target(Call,Beg), fde_addresses(Beg,End), code(Beg).
 .decl riscv_spill_callee2_fde(Beg:address,End:address)
 riscv_spill_callee2_fde(Beg,End):-
     riscv_spill_callee1_fde(CBeg,CEnd), code(Call), CBeg <= Call, Call < CEnd,
-    arch.call(Call,_), riscv_outside_direct_call(Call,Beg), fde_addresses(Beg,End), code(Beg).
+    arch.call(Call,_), riscv_spill_call_target(Call,Beg), fde_addresses(Beg,End), code(Beg).
 .decl riscv_spill_callee_fde(Beg:address,End:address)
 riscv_spill_callee_fde(Beg,End):- riscv_spill_callee1_fde(Beg,End).
 riscv_spill_callee_fde(Beg,End):- riscv_spill_callee2_fde(Beg,End).
@@ -710,8 +710,13 @@ riscv_spill_call_fixed(Call):-
 // A direct call to an analysed callee FDE start.
 .decl riscv_spill_call_local(Call:address,Target:address)
 riscv_spill_call_local(Call,Target):-
-    riscv_spill_node(_,Call), arch.call(Call,_), riscv_outside_direct_call(Call,Target),
+    riscv_spill_node(_,Call), arch.call(Call,_), riscv_spill_call_target(Call,Target),
     riscv_spill_callee_fde(Target,_).
+// The decoded target of a call: a direct jal, or an adjacent auipc+jalr pair.
+.decl riscv_spill_call_target(Call:address,Target:address)
+riscv_spill_call_target(Call,Target):- riscv_outside_direct_call(Call,Target).
+riscv_spill_call_target(Call,Target):-
+    riscv_outside_far_control_target(Call,Target), arch.call(Call,_).
 .decl riscv_spill_no_stack_args(Call:address)
 riscv_spill_no_stack_args(Call):- riscv_spill_call_fixed(Call).
 riscv_spill_no_stack_args(Call):-

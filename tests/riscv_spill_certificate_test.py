@@ -246,6 +246,18 @@ class RiscvSpillCertificateTests(unittest.TestCase):
                 if outcome == PAIR_OR_REFUSE and result.returncode != 0:
                     self.assertIn("ERROR", log)
                     continue
+                if outcome == REFUSE and result.returncode == 0:
+                    # The base pairing leaves the group numeric and reports it; the
+                    # pipeline converter refuses on this diagnostic. Nothing may be
+                    # relocated.
+                    self.assertIn("unresolved RISC-V AUIPC pair", log)
+                    module = gtirb.IR.load_protobuf(str(root / "out.gtirb")).modules[0]
+                    anchored = [bi.address + off for bi in module.byte_intervals
+                                for off, e in bi.symbolic_expressions.items()
+                                if isinstance(e, gtirb.SymAddrConst) and e.symbol.referent is not None
+                                and e.symbol.referent.address == hi]
+                    self.assertEqual(anchored, [], log)
+                    continue
                 if outcome == REFUSE:
                     self.assertNotEqual(result.returncode, 0, log)
                     # Refused by a spill rule or by the legacy numeric-pair refusal.
