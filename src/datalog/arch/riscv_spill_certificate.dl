@@ -49,7 +49,10 @@
 //  A2c Named PLT imports with a standard non-variadic prototype of at most
 //     eight parameters (riscv_spill_fixed_import) take no stack arguments; a
 //     direct local callee takes none if it never reads at or above its entry
-//     SP (no frame address, tracked SP delta, no tail exit to an unknown).
+//     SP (no frame address, tracked SP delta, no tail exit to an unknown) and
+//     every call it makes goes to a fixed import or to such a callee
+//     (transitively, two levels deep; deeper or unknown callees count as
+//     readers).
 //  A3 A call that DDisasm's noreturn analysis names (abort, exit, ...) and whose
 //     fall-through leaves the FDE does not return.
 //  A4 Signal handlers do not read or rewrite the interrupted integer registers
@@ -118,11 +121,20 @@ riscv_spill_cert_seed(Hi,Reg,Base,Beg,End):-
 
 .decl riscv_spill_fde(Beg:address,End:address)
 riscv_spill_fde(Beg,End):- riscv_spill_cert_seed(_,_,_,Beg,End).
-// Direct callees of the seed functions (A2: their incoming stack accesses).
-.decl riscv_spill_callee_fde(Beg:address,End:address)
-riscv_spill_callee_fde(Beg,End):-
+// Direct callees of the seed functions, and their direct callees (A2c: their
+// incoming stack accesses, transitively; a deeper callee is not analysed and
+// makes its caller a reader).
+.decl riscv_spill_callee1_fde(Beg:address,End:address)
+riscv_spill_callee1_fde(Beg,End):-
     riscv_spill_cert_seed(_,_,_,SBeg,SEnd), code(Call), SBeg <= Call, Call < SEnd,
     arch.call(Call,_), riscv_outside_direct_call(Call,Beg), fde_addresses(Beg,End), code(Beg).
+.decl riscv_spill_callee2_fde(Beg:address,End:address)
+riscv_spill_callee2_fde(Beg,End):-
+    riscv_spill_callee1_fde(CBeg,CEnd), code(Call), CBeg <= Call, Call < CEnd,
+    arch.call(Call,_), riscv_outside_direct_call(Call,Beg), fde_addresses(Beg,End), code(Beg).
+.decl riscv_spill_callee_fde(Beg:address,End:address)
+riscv_spill_callee_fde(Beg,End):- riscv_spill_callee1_fde(Beg,End).
+riscv_spill_callee_fde(Beg,End):- riscv_spill_callee2_fde(Beg,End).
 riscv_spill_fde(Beg,End):- riscv_spill_callee_fde(Beg,End).
 .decl riscv_spill_node(Beg:address,EA:address)
 riscv_spill_node(Beg,EA):- riscv_spill_fde(Beg,End), code(EA), Beg <= EA, EA < End.
@@ -682,14 +694,28 @@ riscv_spill_stack_reader(Beg):-
 riscv_spill_stack_reader(Beg):-
     riscv_spill_callee_fde(Beg,_), riscv_spill_succ(Beg,EA,Next), !riscv_spill_node(Beg,Next),
     !arch.call(EA,_), !riscv_spill_fixed_plt(Next).
-.decl riscv_spill_no_stack_args(Call:address)
-riscv_spill_no_stack_args(Call):-
+// Nested calls: a callee may read the stack its caller exposes. Every call in
+// the callee must go to a fixed import or to an analysed non-reader.
+riscv_spill_stack_reader(Beg):-
+    riscv_spill_callee_fde(Beg,_), riscv_spill_node(Beg,Call), arch.call(Call,_),
+    !riscv_spill_call_fixed(Call), !riscv_spill_call_local(Call,_).
+riscv_spill_stack_reader(Beg):-
+    riscv_spill_callee_fde(Beg,_), riscv_spill_node(Beg,Call), arch.call(Call,_),
+    riscv_spill_call_local(Call,Target), riscv_spill_stack_reader(Target).
+.decl riscv_spill_call_fixed(Call:address)
+riscv_spill_call_fixed(Call):-
     riscv_spill_node(_,Call), arch.call(Call,_),
     (riscv_outside_direct_call(Call,Target); riscv_outside_far_control_target(Call,Target)),
     riscv_spill_fixed_plt(Target).
+// A direct call to an analysed callee FDE start.
+.decl riscv_spill_call_local(Call:address,Target:address)
+riscv_spill_call_local(Call,Target):-
+    riscv_spill_node(_,Call), arch.call(Call,_), riscv_outside_direct_call(Call,Target),
+    riscv_spill_callee_fde(Target,_).
+.decl riscv_spill_no_stack_args(Call:address)
+riscv_spill_no_stack_args(Call):- riscv_spill_call_fixed(Call).
 riscv_spill_no_stack_args(Call):-
-    riscv_spill_node(_,Call), arch.call(Call,_), riscv_outside_direct_call(Call,Beg),
-    riscv_spill_callee_fde(Beg,_), !riscv_spill_stack_reader(Beg).
+    riscv_spill_call_local(Call,Beg), !riscv_spill_stack_reader(Beg).
 .decl riscv_spill_argcheck(Hi:address,Call:address,C:number)
 riscv_spill_argcheck(Hi,Call,C):-
     riscv_spill_sv(Hi,C,Call), arch.call(Call,_), riscv_spill_in_fde(Hi,Call),
@@ -699,27 +725,60 @@ riscv_spill_argcheck(Hi,Call,C):-
 riscv_spill_argcheck_fde(Beg,CMax):-
     riscv_spill_argcheck(Hi,_,_), riscv_spill_cert_seed(Hi,_,_,Beg,_),
     CMax = max C : { riscv_spill_argcheck(H2,_,C), riscv_spill_cert_seed(H2,_,_,Beg,_) }.
-// Slots at or below the highest checked page slot, written and not overwritten.
-.decl riscv_spill_frame_store_at(Beg:address,EA:address,C:number)
-riscv_spill_frame_store_at(Beg,EA,C):-
-    riscv_spill_argcheck_fde(Beg,CMax), riscv_spill_frame_mem(Beg,EA,"STORE",_,C,_), C <= CMax.
-.decl riscv_spill_written(Beg:address,C:number,EA:address)
-riscv_spill_written(Beg,C,Next):-
-    riscv_spill_frame_store_at(Beg,EA,C), riscv_spill_spd_edge(Beg,EA,Next).
-riscv_spill_written(Beg,C,Next):-
-    riscv_spill_written(Beg,C,EA), !riscv_spill_frame_store_at(Beg,EA,C),
+// A slot is preserved across a call when the bytes [C, C+W) written by one
+// store reach, through a call, a load of exactly [C, C+W), and nothing may have
+// written any of those bytes in between. Any SP or frame-alias store that
+// overlaps, a store at an unknown frame address (SP at an unknown delta, or a
+// register derived from SP by untracked arithmetic) and the slot being below
+// SP (released: signal frames and callees may overwrite it) end the value.
+// A function whose frame addresses escape, are indexed or are used in an
+// unmodelled way has no preserved slots at all (a callee or an untracked
+// pointer may write the frame).
+.decl riscv_spill_frame_open(Beg:address)
+riscv_spill_frame_open(Beg):- riscv_spill_alias_use(Beg,_,_,_,Kind),
+    (Kind = "escape"; Kind = "derive"; Kind = "unmodelled").
+riscv_spill_frame_open(Beg):- riscv_spill_frame_unknown(Beg,_).
+.decl riscv_spill_wslot(Beg:address,C:number,W:unsigned)
+riscv_spill_wslot(Beg,C,W):-
+    riscv_spill_argcheck_fde(Beg,CMax), !riscv_spill_frame_open(Beg),
+    riscv_spill_frame_mem(Beg,_,"STORE",_,C,W), C <= CMax.
+// Some byte of [C, C+W) may be written at EA, or is released there.
+.decl riscv_spill_wslot_clobber(Beg:address,EA:address,C:number,W:unsigned)
+riscv_spill_wslot_clobber(Beg,EA,C,W):-
+    riscv_spill_wslot(Beg,C,W), riscv_spill_frame_mem(Beg,EA,"STORE",_,Other,OW),
+    Other < C+as(W,number), C < Other+as(OW,number).
+riscv_spill_wslot_clobber(Beg,EA,C,W):-
+    riscv_spill_wslot(Beg,C,W), riscv_spill_alias_mem(Beg,EA,"STORE",Other,OW),
+    Other < C+as(W,number), C < Other+as(OW,number).
+riscv_spill_wslot_clobber(Beg,EA,C,W):-
+    riscv_spill_wslot(Beg,C,W), riscv_spill_frame_mem_unknown(Beg,EA,"STORE").
+riscv_spill_wslot_clobber(Beg,EA,C,W):-
+    riscv_spill_wslot(Beg,C,W), riscv_spill_node(Beg,EA),
+    arch.memory_access("STORE",EA,_,_,_,Base,_,_,_), !arch.stack_pointer(Base),
+    riscv_spill_taint(Beg,EA,Base), !riscv_spill_alias(Beg,EA,Base,_).
+riscv_spill_wslot_clobber(Beg,EA,C,W):-
+    riscv_spill_wslot(Beg,C,W), riscv_spill_spd1(Beg,EA,D), C < D.
+riscv_spill_wslot_clobber(Beg,EA,C,W):-
+    riscv_spill_wslot(Beg,C,W), riscv_spill_node(Beg,EA), !riscv_spill_spd1(Beg,EA,_).
+.decl riscv_spill_written(Beg:address,C:number,W:unsigned,EA:address)
+riscv_spill_written(Beg,C,W,Next):-
+    riscv_spill_wslot(Beg,C,W), riscv_spill_frame_mem(Beg,EA,"STORE",_,C,W),
+    riscv_spill_spd_edge(Beg,EA,Next).
+riscv_spill_written(Beg,C,W,Next):-
+    riscv_spill_written(Beg,C,W,EA), !riscv_spill_wslot_clobber(Beg,EA,C,W),
     riscv_spill_spd_edge(Beg,EA,Next).
 // ... and a call has been passed since the write.
-.decl riscv_spill_carry(Beg:address,C:number,EA:address)
-riscv_spill_carry(Beg,C,Next):-
-    riscv_spill_written(Beg,C,Call), arch.call(Call,_),
-    !riscv_spill_frame_store_at(Beg,Call,C), riscv_spill_spd_edge(Beg,Call,Next).
-riscv_spill_carry(Beg,C,Next):-
-    riscv_spill_carry(Beg,C,EA), !riscv_spill_frame_store_at(Beg,EA,C),
+.decl riscv_spill_carry(Beg:address,C:number,W:unsigned,EA:address)
+riscv_spill_carry(Beg,C,W,Next):-
+    riscv_spill_written(Beg,C,W,Call), arch.call(Call,_),
+    !riscv_spill_wslot_clobber(Beg,Call,C,W), riscv_spill_spd_edge(Beg,Call,Next).
+riscv_spill_carry(Beg,C,W,Next):-
+    riscv_spill_carry(Beg,C,W,EA), !riscv_spill_wslot_clobber(Beg,EA,C,W),
     riscv_spill_spd_edge(Beg,EA,Next).
 .decl riscv_spill_preserved(Beg:address,C:number)
 riscv_spill_preserved(Beg,C):-
-    riscv_spill_carry(Beg,C,EA), riscv_spill_frame_mem(Beg,EA,"LOAD",_,C,_).
+    riscv_spill_carry(Beg,C,W,EA), !riscv_spill_wslot_clobber(Beg,EA,C,W),
+    riscv_spill_frame_mem(Beg,EA,"LOAD",_,C,W).
 .decl riscv_spill_lowest_preserved(Beg:address,L:number)
 riscv_spill_lowest_preserved(Beg,L):-
     riscv_spill_argcheck_fde(Beg,_), riscv_spill_preserved(Beg,_),

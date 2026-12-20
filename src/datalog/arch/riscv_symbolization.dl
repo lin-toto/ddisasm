@@ -883,6 +883,32 @@ riscv_spill_lo_conflict(Hi,Lo):-
     riscv_pcrel_anchor_symbol(Hi,Sym),
     symbolic_expr(Lo+Off,_,Other,_), Other != Sym.
 
+// Prove or refuse: a spilled AUIPC whose certificate failed may not be
+// relocated by the legacy pairing rules (they can pair a low half that sees
+// another value, or leave a real low half numeric). Refuse unless a separate
+// complete proof covers it: relocation evidence for the HI, or the
+// outside-section proof; under the opt-in, the existing legacy override that
+// accepted and logged this HI keeps the base behaviour.
+.decl riscv_spill_relocated_hi(Hi:address)
+riscv_spill_relocated_hi(Hi):-
+    riscv_spill_cert_hi(Hi,_,_), instruction_immediate_offset(Hi,1,Off,_),
+    (symbolic_expr(Hi+Off,_,_,_); symbol_minus_symbol(Hi+Off,_,_,_,_,_)),
+    !symbolic_expr_from_relocation(Hi+Off,_,_,_,_).
+.decl riscv_spill_outside_refused_hi(Hi:address)
+riscv_spill_outside_refused_hi(Hi):- riscv_outside_section_refusal(Hi,_,_,_).
+.decl riscv_spill_separately_proven(Hi:address)
+riscv_spill_separately_proven(Hi):-
+    riscv_outside_section_candidate(Hi,_,_,_,_), !riscv_spill_outside_refused_hi(Hi).
+riscv_spill_separately_proven(Hi):- riscv_legacy_override_upper(Hi).
+.decl riscv_spill_has_fail(Hi:address)
+riscv_spill_has_fail(Hi):- riscv_spill_cert_fail(Hi,_,_).
+riscv_spilled_auipc_escape(Hi,EA,cat("spilled AUIPC relocated without a complete certificate: ",Reason)):-
+    riscv_spill_relocated_hi(Hi), !riscv_spill_certified(Hi), !riscv_spill_separately_proven(Hi),
+    riscv_spill_cert_fail(Hi,_,Reason), EA = min E : { riscv_spill_cert_fail(Hi,E,Reason) }.
+riscv_spilled_auipc_escape(Hi,Hi,"spilled AUIPC relocated without a complete certificate: no tracked spill slot"):-
+    riscv_spill_relocated_hi(Hi), !riscv_spill_certified(Hi), !riscv_spill_separately_proven(Hi),
+    !riscv_spill_has_fail(Hi).
+
 riscv_spilled_auipc_escape(Hi,Hi,"certified spilled AUIPC lacks %pcrel_hi of its certified address"):-
     riscv_spill_has_cert_lo(Hi), !riscv_spill_hi_emitted(Hi).
 riscv_spilled_auipc_escape(Hi,Hi,"certified spilled AUIPC carries a second expression"):-

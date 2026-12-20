@@ -104,7 +104,7 @@ def program(layout, check, extra=""):
             ".section .rodata\nbadtarget: .dword 0\n" + data)
 
 
-LIFT, REFUSE = "lift", "refuse"
+LIFT, REFUSE, PAIR_OR_REFUSE = "lift", "refuse", "pair-or-refuse"
 # name: (layout, source, opt-in, outcome, certified, low labels, numeric labels, waived sites)
 CASES = {}
 
@@ -156,7 +156,7 @@ NEGATIVE = {
 }
 for name, (check, extra) in NEGATIVE.items():
     case(name + "_near", NEAR, check, extra, outcome=REFUSE, certified=False)
-    case(name + "_far", FAR, check, extra, certified=False)
+    case(name + "_far", FAR, check, extra, outcome=REFUSE, certified=False)
 # F5: a reload through s0 = sp+16-16 that stack def-use misses refuses the lift
 # (it is never left numeric next to a relocated HI).
 F5_ALIAS = ("addi sp,sp,-48\nsd ra,40(sp)\nsd s0,32(sp)\nsd s1,24(sp)\n" + HI + SPILL + "li a0,1\ncall helper\n"
@@ -176,6 +176,24 @@ case("f7_frame_negative_disp_near", NEAR, F7_NEG, optin=True, outcome=REFUSE, ce
 F7_TWO = PRO + HI + SPILL + "addi a0,sp,16\ncall helper\naddi a0,sp,20\ncall helper\n" + RELOAD + EPI
 case("f7_two_escapes_near_optin", NEAR, F7_TWO, optin=True, certified=True, lows=BOTH, sites=2)
 case("f7_two_escapes_near_strict", NEAR, F7_TWO, outcome=REFUSE, certified=False)
+
+# Second review (v2): a lift must refuse or emit both real low halves.
+# B1: a store through a frame alias (t2 = sp) overwrites the ninth argument
+# word after the call; it is not a slot preserved across the call.
+B1_SOURCE = '.option norvc\n.option norelax\n.text\n.globl _start\n.type _start,@function\n_start:\n    .cfi_startproc\n    jal ra,check_argument\n    li a7,93\n    ecall\n    .cfi_endproc\n.size _start,.-_start\n\n.type check_argument,@function\ncheck_argument:\n    .cfi_startproc\n    addi sp,sp,-48\n    .cfi_def_cfa_offset 48\n    sd ra,40(sp)\n    .cfi_offset ra,-8\n    sd s1,32(sp)\n    .cfi_offset s1,-16\n.Lhi:\n    auipc t0,%pcrel_hi(target)\ncaller_low:\n    ld s1,%pcrel_lo(.Lhi)(t0)\n    li t4,9\n    sd t4,0(sp)\n    sd t0,8(sp)\n    li t0,0\n    jal ra,ten\n    addi t2,sp,0\noverwrite_ninth:\n.ifdef DIRECT_OVERWRITE\n    sd zero,0(sp)\n.else\n    sd zero,0(t2)\n.endif\n    ld t3,0(sp)\n    xor a0,a0,s1\n    or a0,a0,t3\n    snez a0,a0\n    ld s1,32(sp)\n    .cfi_restore s1\n    ld ra,40(sp)\n    .cfi_restore ra\n    addi sp,sp,48\n    .cfi_def_cfa_offset 0\n    ret\n    .cfi_endproc\n.size check_argument,.-check_argument\n\n.type ten,@function\nten:\n    .cfi_startproc\n    ld t1,8(sp)\ncallee_low:\n    ld a0,%pcrel_lo(.Lhi)(t1)\n    li t4,99\n    sd t4,0(sp)\n    sd zero,8(sp)\n    ret\n    .cfi_endproc\n.size ten,.-ten\n\n.data\n.balign 8\n    .quad 0x1122334455667788\n.type target,@object\ntarget:\n    .quad 0x1234\n.size target,.-target\n'
+B1_LAYOUT = 'ENTRY(_start)\nSECTIONS {\n  .text 0x10000 : { *(.text) }\n  .eh_frame 0x12000 : { *(.eh_frame) }\n  .data (0x20180 + (DEFINED(move_data) ? 8 : 0)) : { *(.data) }\n}\n'
+case("b1_alias_overwrite_not_preserved", B1_LAYOUT, None, B1_SOURCE, outcome=PAIR_OR_REFUSE,
+     lows=("caller_low", "callee_low"))
+# B2: a local callee that itself calls a reader of the incoming stack.
+B2_SOURCE = '.option norvc\n.option norelax\n.text\n.globl _start\n_start:\n.cfi_startproc\nli a0,3\ncall check\nli a7,93\necall\n1: j 1b\n.cfi_endproc\ncheck:\n.cfi_startproc\naddi sp,sp,-48\nsd ra,40(sp)\nsd s0,32(sp)\nsd s1,24(sp)\nmv s0,a0\n.Lhi: auipc a0,%pcrel_hi(target)\nsd a0,0(sp)\nlo_first: ld s1,%pcrel_lo(.Lhi)(a0)\nli a0,0\njal ra,forward\nli a0,0\nld ra,40(sp)\nld s0,32(sp)\nld s1,24(sp)\naddi sp,sp,48\nret\n.cfi_endproc\nhelper:\n.cfi_startproc\nli a0,1\nret\n.cfi_endproc\nforward:\n.cfi_startproc\nmv t5,ra\njal ra,nine\nmv ra,t5\nret\n.cfi_endproc\nnine:\n.cfi_startproc\nld t1,0(sp)\ncallee_low: ld a0,%pcrel_lo(.Lhi)(t1)\nret\n.cfi_endproc\n.section .rodata\nbadtarget: .dword 0\n.bss\n.p2align 3\ntarget: .zero 8\n'
+B2_LAYOUT = 'ENTRY(_start)\nSECTIONS {\n  .text 0x10000 : { *(.text) }\n  .rodata 0x18000 : { *(.rodata) }\n  .bss 0x20000 (NOLOAD) : { *(.bss) }\n  /DISCARD/ : { *(.riscv.attributes) *(.comment) *(.note*) }\n}\n'
+case("b2_nested_call_reads_incoming_stack", B2_LAYOUT, None, B2_SOURCE, outcome=PAIR_OR_REFUSE,
+     lows=("lo_first", "callee_low"))
+# B3: a failed certificate (far layout, no veto) must not leave the callee's
+# real low half numeric next to a relocated HI.
+case("b3_failed_certificate_far", FAR, PRO + HI + "sd a0,0(sp)\nlo_first: ld s1,%pcrel_lo(.Lhi)(a0)\nli a0,0\n"
+     "call nine\n" + EPI, "nine:\n.cfi_startproc\nld t1,0(sp)\ncallee_low: ld a0,%pcrel_lo(.Lhi)(t1)\nret\n"
+     ".cfi_endproc\n", outcome=PAIR_OR_REFUSE, lows=("lo_first", "callee_low"))
 
 WAIVED = re.compile(r"(0x[0-9a-f]+) \((?:frame address escapes above spilled AUIPC slot|"
                     r"unproved jump table in spilled AUIPC function)\)")
@@ -198,7 +216,7 @@ class RiscvSpillCertificateTests(unittest.TestCase):
         return binary
 
     def test_cases(self):
-        self.assertEqual(len(CASES), 34)
+        self.assertEqual(len(CASES), 37)
         for name, (layout, source, optin, outcome, certified, lows, numeric, sites) in CASES.items():
             with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -225,6 +243,9 @@ class RiscvSpillCertificateTests(unittest.TestCase):
                 cert = {int(v, 0) for v in cert_file.read_text().split()} if cert_file.exists() else set()
                 if certified is not None:
                     self.assertEqual(hi in cert, certified, log)
+                if outcome == PAIR_OR_REFUSE and result.returncode != 0:
+                    self.assertIn("ERROR", log)
+                    continue
                 if outcome == REFUSE:
                     self.assertNotEqual(result.returncode, 0, log)
                     # Refused by a spill rule or by the legacy numeric-pair refusal.
