@@ -52,6 +52,7 @@ class SpillGuessTests(unittest.TestCase):
     def test_lz4_recoloured_slot(self):
         p,_=self.lift('sd s0,8(sp)\nld t5,8(sp)\nsb a3,0(t5)\n')
         self.assertNotEqual(p.returncode,0,p.stderr)
+        self.assertIn('candidate reload has another reaching value',p.stderr)
 
     def test_overlapping_alias_store(self):
         p,_=self.lift('mv t1,sp\nsw zero,12(t1)\n')

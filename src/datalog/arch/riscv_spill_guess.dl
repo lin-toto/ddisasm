@@ -77,3 +77,19 @@ riscv_spill_guess_warning(Hi,C,Lo,Dest,Reason):-
 riscv_spilled_auipc_escape(Hi,EA,cat("guessed spill pairing refused: ",Reason)):-
     riscv_spill_guess_refusal(Hi,EA,Reason), !riscv_spill_certified(Hi),
     !riscv_spill_separately_proven(Hi).
+
+// Equal-slot candidate lows must not acquire the page's provenance after the
+// slot is recoloured. Check these reads even when SV has already been killed:
+// the lz4 0xa9d4 shape otherwise fails only later during expression validation.
+.decl riscv_spill_guess_candidate_slot(Hi:address,Read:address,C:number)
+riscv_spill_guess_candidate_slot(Hi,Read,C):-
+    option("riscv-spill-guess"), riscv_spill_offset_only(Hi,_,Read),
+    riscv_spill_cert_seed(Hi,_,_,Beg,_), riscv_spill_tracked_slot(Hi,C),
+    (riscv_spill_frame_mem(Beg,Read,"LOAD",_,C,8);
+     riscv_spill_alias_mem(Beg,Read,"LOAD",C,8)).
+riscv_spill_guess_refusal(Hi,Read,"candidate reload has another reaching value"):-
+    riscv_spill_guess_candidate_slot(Hi,Read,C),
+    (!riscv_spill_sv(Hi,C,Read); riscv_spill_ns(Hi,C,Read)).
+riscv_spill_guess_refusal(Hi,Read,"candidate reload has no unique CFA slot"):-
+    option("riscv-spill-guess"), riscv_spill_offset_only(Hi,_,Read),
+    !riscv_spill_guess_candidate_slot(Hi,Read,_).
