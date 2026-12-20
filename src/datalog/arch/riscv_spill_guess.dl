@@ -7,11 +7,27 @@ riscv_spill_guess_waivable("frame address indexed by a register").
 riscv_spill_guess_waivable("frame address used in arithmetic or an unmodelled way").
 riscv_spill_guess_waivable("escaped frame address may reach the spill slot").
 
+// Use every discovered CFG edge for the guess walk, including switch tables
+// that the separate strict table proof did not certify. Keep the strict
+// failure record so acceptance remains a logged guess. Unknown/out-of-FDE
+// targets are not completed by this rule.
+.decl riscv_spill_guess_table(Beg:address,EA:address)
+riscv_spill_guess_table(Beg,EA):-
+    option("riscv-spill-guess"), riscv_spill_table_jump(Beg,EA),
+    jump_table_target(EA,_), !riscv_spill_table_bad(Beg,EA).
+riscv_spill_succ(Beg,EA,Next):-
+    riscv_spill_guess_table(Beg,EA), jump_table_target(EA,Next).
+.decl riscv_spill_guess_waived(Hi:address,EA:address,Reason:symbol)
+riscv_spill_guess_waived(Hi,EA,Reason):-
+    riscv_spill_cert_fail(Hi,EA,Reason), riscv_spill_guess_waivable(Reason).
+riscv_spill_guess_waived(Hi,EA,"register jump without certified targets"):-
+    riscv_spill_cert_seed(Hi,_,_,Beg,_), riscv_spill_guess_table(Beg,EA).
+
 .decl riscv_spill_guess_refusal(Hi:address,EA:address,Reason:symbol)
 .output riscv_spill_guess_refusal
 riscv_spill_guess_refusal(Hi,EA,Reason):-
     option("riscv-spill-guess"), riscv_spill_cert_fail(Hi,EA,Reason),
-    !riscv_spill_guess_waivable(Reason).
+    !riscv_spill_guess_waived(Hi,EA,Reason).
 
 // Require an actual object, with the full memory access contained in it.
 // ADDI consumers are conservatively refused until derived uses are checked.
