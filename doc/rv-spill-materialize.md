@@ -3,8 +3,12 @@
 `--riscv-spill-materialize-sha256=<input digest>` handles the AUIPCs that the
 v3 spill certificate, the pairing guess (implied by this flag) and the legacy
 pairing still refuse: spill escapes, "multiple completed addresses" and blocked
-legacy pairs whose raw page escapes. Precedence is certified > guessed pair >
-materialized, so lifts the guess accepts are unchanged.
+legacy pairs whose raw page escapes. It also takes AUIPCs whose page is copied
+into another register (`c.mv`): DDisasm links low halves through the AUIPC's own
+register only, so the default pairing leaves a low through the copy numeric (a
+silent miscompile in the default path, kept unchanged). Otherwise precedence is
+certified > guessed pair > materialized; the 29 lifts the guess accepts in the
+census produce identical assembly with this flag.
 
 ## Rule
 
@@ -39,7 +43,8 @@ AUIPCs that complete other addresses are listed as ignored in the warning.
   block start named only by address-producing lows;
 - an address-producing low at a section end (possible one-past-end pointer);
 - a low half that keeps an expression of an AUIPC that is not materialized;
-- a GOT slot that names more than one symbol or a symbol with an addend.
+- a GOT slot that names more than one symbol or a symbol with an addend;
+- a GOT slot that holds TLS data (TLS relocation or proved Initial-Exec use).
 
 ## Fail-closed contract
 
