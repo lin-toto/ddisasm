@@ -102,6 +102,7 @@ void DisassemblyPass::transformImpl(AnalysisPassResult& Result, gtirb::Context& 
         return;
 
     disassembleModule(Context, Module, *Program, SelfDiagnose, PlainWords);
+    materializeRiscvPages(Context, Module, *Program, Result);
     checkRiscvOutsideGuesses(Result, Module, *Program);
     performSanityChecks(Result, *Program, SelfDiagnose, IgnoreErrors);
 }

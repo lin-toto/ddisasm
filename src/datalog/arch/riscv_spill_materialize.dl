@@ -1,0 +1,109 @@
+// Opt-in page materialization (--riscv-spill-materialize-sha256) for AUIPCs
+// that the certificate, the guess and the legacy pairing still refuse. Instead of pairing the
+// high half with its low halves, the frontend gives the AUIPC the relocated
+// value of its ORIGINAL page, T - D, where T is the address its low halves
+// complete and D their displacement. A consumer (Teapot) inserts
+// "addi rd,rd,%pcrel_lo" after the AUIPC, so the register holds that exact
+// value in every copy; every low half stays numeric and still adds D. Spills,
+// reloads, frame aliases and calls then transport a correct value, and no
+// pairing proof is needed.
+//
+// The unproven part (the guess): every consumer of the page adds D. Compiled
+// code satisfies it: a %pcrel_lo always resolves to the low twelve bits of
+// its HI's target, so all low halves of one AUIPC share one displacement.
+// T comes from the most direct evidence available. Candidates that complete
+// other addresses (recoloured slots, other AUIPCs merging at a reload) are
+// logged as ignored. Nothing here feeds back into symbolization: the C++
+// pass rewrites the expressions after the Datalog fixpoint.
+
+.decl riscv_mat_candidate(Hi:address)
+riscv_mat_candidate(Hi):-
+    option("riscv-spill-materialize"), riscv_spilled_auipc_escape(Hi,_,_).
+riscv_mat_candidate(Hi):-
+    option("riscv-spill-materialize"), riscv_unresolved_pcrel_reference(Hi,_,_).
+// A blocked legacy pair: its raw page escapes unproven, so it stays numeric.
+riscv_mat_candidate(Hi):-
+    option("riscv-spill-materialize"), riscv_legacy_numeric_code_conflict(Hi,_,_).
+
+// A zero-displacement ADDI is also a register copy of the page; use it only
+// when nothing else names the target.
+.decl riscv_mat_copy(EA:address)
+riscv_mat_copy(EA):-
+    riscv_split_load(_,EA,_,_), instruction_get_operation(EA,Operation),
+    (Operation = "MV"; Operation = "C.MV").
+
+// Tier 0: the AUIPC is the only reaching definition of the base register.
+// Tier 1: register and stack def-use links. Tier 2: the certificate walk.
+.decl riscv_mat_low(Hi:address,Lo:address,Dest:address,Tier:unsigned)
+riscv_mat_low(Hi,Lo,Dest,0):-
+    riscv_mat_candidate(Hi), riscv_auipc(Hi,Reg,_), riscv_split_load(Hi,Lo,_,Dest),
+    riscv_auipc_split_use(Hi,Reg,Lo), !riscv_auipc_ambiguous_use(Hi,Reg,Lo), !riscv_mat_copy(Lo).
+riscv_mat_low(Hi,Lo,Dest,1):-
+    riscv_mat_candidate(Hi), riscv_split_load(Hi,Lo,_,Dest), !riscv_mat_copy(Lo).
+riscv_mat_low(Hi,Lo,Dest,1):-
+    riscv_mat_candidate(Hi), riscv_spilled_split_candidate(Hi,Lo,_,Dest,_,_,_), !riscv_mat_copy(Lo).
+riscv_mat_low(Hi,Lo,Dest,2):-
+    riscv_mat_candidate(Hi), riscv_spill_lo(Hi,Lo,_,Dest).
+riscv_mat_low(Hi,Lo,Dest,3):-
+    riscv_mat_candidate(Hi), riscv_split_load(Hi,Lo,_,Dest), riscv_mat_copy(Lo).
+
+.decl riscv_mat_tier(Hi:address,Tier:unsigned)
+riscv_mat_tier(Hi,Tier):-
+    riscv_mat_candidate(Hi), riscv_mat_low(Hi,_,_,_), Tier = min T : { riscv_mat_low(Hi,_,_,T) }.
+.decl riscv_mat_target(Hi:address,Dest:address)
+riscv_mat_target(Hi,Dest):- riscv_mat_tier(Hi,Tier), riscv_mat_low(Hi,_,Dest,Tier).
+
+.decl riscv_mat_width(Lo:address,Width:unsigned)
+riscv_mat_width(Lo,Width):-
+    riscv_mat_low(_,Lo,_,_), arch.memory_access(Kind,Lo,SrcOp,DstOp,_,_,_,_,_),
+    (Kind = "LOAD", Op = SrcOp; Kind = "STORE", Op = DstOp),
+    instruction_memory_access_size(Lo,Op,Width).
+
+// Data targets must lie in a section the printer keeps verbatim; code targets
+// must start a block and be named only by address-producing low halves.
+.decl riscv_mat_data(Hi:address,Name:symbol)
+riscv_mat_data(Hi,Name):-
+    riscv_mat_target(Hi,Dest), loaded_section(Beg,End,Name), regular_data_section(Name),
+    !tls_section(Name), !section_property(Name,"Executable"), Beg <= Dest, Dest < End.
+.decl riscv_mat_code(Hi:address)
+riscv_mat_code(Hi):-
+    riscv_mat_target(Hi,Dest), refined_block(Dest), loaded_section(Beg,End,Name),
+    section_property(Name,"Executable"), Beg <= Dest, Dest < End.
+
+.decl riscv_mat_refusal(Hi:address,Reason:symbol)
+.output riscv_mat_refusal
+riscv_mat_refusal(Hi,"no low half names the target"):-
+    riscv_mat_candidate(Hi), !riscv_mat_tier(Hi,_).
+riscv_mat_refusal(Hi,"low halves complete different addresses"):-
+    riscv_mat_target(Hi,A), riscv_mat_target(Hi,B), A != B.
+riscv_mat_refusal(Hi,"target is neither in a regular data section nor a code block start"):-
+    riscv_mat_target(Hi,_), !riscv_mat_data(Hi,_), !riscv_mat_code(Hi).
+riscv_mat_refusal(Hi,"memory low half crosses the section end"):-
+    riscv_mat_data(Hi,Name), loaded_section(_,End,Name), riscv_mat_tier(Hi,Tier),
+    riscv_mat_low(Hi,Lo,Dest,Tier), riscv_mat_width(Lo,Width), Dest+Width > End.
+// An address equal to another section's end may be a one-past-end pointer.
+riscv_mat_refusal(Hi,"address low half at a section boundary"):-
+    riscv_mat_data(Hi,_), riscv_mat_tier(Hi,Tier), riscv_mat_low(Hi,Lo,Dest,Tier),
+    !riscv_mat_width(Lo,_), loaded_section(_,Dest,_).
+riscv_mat_refusal(Hi,"memory low half accesses code"):-
+    riscv_mat_code(Hi), riscv_mat_tier(Hi,Tier), riscv_mat_low(Hi,Lo,_,Tier), riscv_mat_width(Lo,_).
+
+.decl riscv_mat_plan(Hi:address,Page:address,Dest:address,Tier:unsigned)
+.output riscv_mat_plan
+riscv_mat_plan(Hi,Page,Dest,Tier):-
+    riscv_mat_tier(Hi,Tier), riscv_mat_target(Hi,Dest), riscv_auipc(Hi,_,Page),
+    !riscv_mat_refusal(Hi,_).
+
+// Low halves consistent with the target may lose a paired expression; any
+// other candidate is logged as ignored.
+.decl riscv_mat_member(Hi:address,Lo:address)
+.output riscv_mat_member
+riscv_mat_member(Hi,Lo):- riscv_mat_plan(Hi,_,Dest,_), riscv_mat_low(Hi,Lo,Dest,_).
+.decl riscv_mat_ignored(Hi:address,Lo:address,Dest:address)
+.output riscv_mat_ignored
+riscv_mat_ignored(Hi,Lo,Other):-
+    riscv_mat_plan(Hi,_,Dest,_), riscv_mat_low(Hi,Lo,Other,_), Other != Dest.
+riscv_mat_ignored(Hi,Lo,Other):-
+    riscv_mat_plan(Hi,Page,Dest,_), riscv_spill_offset_only(Hi,Lo,_),
+    arch.memory_access(_,Lo,_,_,_,_,"NONE",_,Offset),
+    Other = as(as(Page,number)+Offset,address), Other != Dest.

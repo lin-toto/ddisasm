@@ -112,6 +112,16 @@ namespace gtirb
             typedef std::vector<std::tuple<uint64_t, uint64_t, std::string>> Type;
         };
 
+        /// \brief AUIPCs whose consumer must append "addi rd,rd,%pcrel_lo" so the
+        /// register holds the relocated original page; their low halves stay
+        /// numeric. Entries map the original AUIPC address to the address its
+        /// low halves complete.
+        struct RiscvMaterializedPcrelPages
+        {
+            static constexpr const char* Name = "riscvMaterializedPcrelPages";
+            typedef std::map<uint64_t, uint64_t> Type;
+        };
+
         /// \brief Spilled AUIPC page anchors whose LO register was proven by
         /// the stack dataflow (set of AUIPC addresses).
         struct RiscvDataflowPcrelAnchors
