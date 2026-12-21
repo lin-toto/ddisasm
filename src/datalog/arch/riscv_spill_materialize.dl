@@ -70,14 +70,35 @@ riscv_mat_code(Hi):-
     riscv_mat_target(Hi,Dest), refined_block(Dest), loaded_section(Beg,End,Name),
     section_property(Name,"Executable"), Beg <= Dest, Dest < End.
 
+// A GOT slot target (the stack-guard page kept live across a function): the
+// consumer names the slot with %got_pcrel_hi and adds the page offset back.
+.decl riscv_mat_got(Hi:address,Symbol:symbol,Addend:number)
+.output riscv_mat_got
+riscv_mat_got(Hi,Symbol,Addend):- riscv_mat_target(Hi,Dest), riscv_got_reference(Dest,Symbol,Addend).
+.decl riscv_mat_got_local(Hi:address,Target:address)
+.output riscv_mat_got_local
+riscv_mat_got_local(Hi,Target):- riscv_mat_target(Hi,Dest), riscv_local_got_reference(Dest,Target).
+.decl riscv_mat_got_any(Hi:address)
+riscv_mat_got_any(Hi):- riscv_mat_got(Hi,_,_); riscv_mat_got_local(Hi,_).
+.decl riscv_mat_load8(Lo:address)
+riscv_mat_load8(Lo):-
+    riscv_mat_low(_,Lo,_,_), arch.memory_access("LOAD",Lo,SrcOp,_,_,_,_,_,_),
+    instruction_memory_access_size(Lo,SrcOp,8).
+
 .decl riscv_mat_refusal(Hi:address,Reason:symbol)
 .output riscv_mat_refusal
 riscv_mat_refusal(Hi,"no low half names the target"):-
     riscv_mat_candidate(Hi), !riscv_mat_tier(Hi,_).
 riscv_mat_refusal(Hi,"low halves complete different addresses"):-
     riscv_mat_target(Hi,A), riscv_mat_target(Hi,B), A != B.
-riscv_mat_refusal(Hi,"target is neither in a regular data section nor a code block start"):-
-    riscv_mat_target(Hi,_), !riscv_mat_data(Hi,_), !riscv_mat_code(Hi).
+riscv_mat_refusal(Hi,"target is neither in a regular data section, a GOT slot nor a code block start"):-
+    riscv_mat_target(Hi,_), !riscv_mat_data(Hi,_), !riscv_mat_code(Hi), !riscv_mat_got_any(Hi).
+riscv_mat_refusal(Hi,"low half of a GOT slot is not an 8-byte load"):-
+    riscv_mat_got_any(Hi), riscv_mat_tier(Hi,Tier), riscv_mat_low(Hi,Lo,_,Tier), !riscv_mat_load8(Lo).
+riscv_mat_refusal(Hi,"GOT slot names more than one symbol"):-
+    riscv_mat_got(Hi,S1,A1), riscv_mat_got(Hi,S2,A2), (S1 != S2; A1 != A2).
+riscv_mat_refusal(Hi,"GOT slot names more than one symbol"):-
+    riscv_mat_got(Hi,_,_), riscv_mat_got_local(Hi,_).
 riscv_mat_refusal(Hi,"memory low half crosses the section end"):-
     riscv_mat_data(Hi,Name), loaded_section(_,End,Name), riscv_mat_tier(Hi,Tier),
     riscv_mat_low(Hi,Lo,Dest,Tier), riscv_mat_width(Lo,Width), Dest+Width > End.

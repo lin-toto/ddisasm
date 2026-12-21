@@ -2279,6 +2279,22 @@ void materializeRiscvPages(gtirb::Context &Context, gtirb::Module &Module,
         P.Tier = static_cast<unsigned>(Tier);
         Plans[High] = P;
     }
+    std::map<uint64_t, std::pair<std::string, int64_t>> GotSymbols;
+    std::map<uint64_t, uint64_t> GotLocal;
+    for(auto &Row : *Program.getRelation("riscv_mat_got"))
+    {
+        uint64_t High;
+        std::string Name;
+        int64_t Addend;
+        Row >> High >> Name >> Addend;
+        GotSymbols[High] = {Name, Addend};
+    }
+    for(auto &Row : *Program.getRelation("riscv_mat_got_local"))
+    {
+        uint64_t High, Target;
+        Row >> High >> Target;
+        GotLocal[High] = Target;
+    }
     for(auto &Row : *Program.getRelation("riscv_mat_member"))
     {
         uint64_t High, Low;
@@ -2413,42 +2429,66 @@ void materializeRiscvPages(gtirb::Context &Context, gtirb::Module &Module,
     auto *Anchors = Module.getAuxData<gtirb::schema::RiscvDataflowPcrelAnchors>();
     for(auto &[High, P] : Plans)
     {
-        // The block holding the target keeps its bytes verbatim.
-        gtirb::DataBlock *DataTarget = nullptr;
-        gtirb::CodeBlock *CodeTarget = nullptr;
-        for(auto &Block : Module.findDataBlocksOn(gtirb::Addr(P.Dest)))
-            DataTarget = &Block;
-        for(auto &Block : Module.findCodeBlocksAt(gtirb::Addr(P.Dest)))
-            CodeTarget = &Block;
         auto Code = Module.findCodeBlocksOn(gtirb::Addr(High));
-        if((!DataTarget && !CodeTarget) || Code.empty())
+        gtirb::Symbol *Symbol = nullptr;
+        uint64_t TargetAddr = P.Dest;
+        int64_t Addend = 0;
+        gtirb::SymAttributeSet Attributes{gtirb::SymAttribute::PCREL, gtirb::SymAttribute::HI};
+        if(auto Got = GotSymbols.find(High); Got != GotSymbols.end())
+        {
+            // %got_pcrel_hi(symbol): the consumer adds page - slot after the ADDI.
+            std::vector<gtirb::Symbol *> Named;
+            for(auto &Candidate : Module.findSymbols(Got->second.first))
+                Named.push_back(&Candidate);
+            Symbol = Named.size() == 1 && Got->second.second == 0 ? Named.front() : nullptr;
+            Attributes = {gtirb::SymAttribute::GOT};
+        }
+        else if(auto Local = GotLocal.find(High); Local != GotLocal.end())
+        {
+            for(auto &Candidate : Module.findSymbols(gtirb::Addr(Local->second)))
+                if(!Candidate.getAtEnd() && !Symbol)
+                    Symbol = &Candidate;
+            Attributes = {gtirb::SymAttribute::GOT};
+        }
+        else
+        {
+            // The block holding the target keeps its bytes verbatim.
+            gtirb::DataBlock *DataTarget = nullptr;
+            gtirb::CodeBlock *CodeTarget = nullptr;
+            for(auto &Block : Module.findDataBlocksOn(gtirb::Addr(P.Dest)))
+                DataTarget = &Block;
+            for(auto &Block : Module.findCodeBlocksAt(gtirb::Addr(P.Dest)))
+                CodeTarget = &Block;
+            if(DataTarget || CodeTarget)
+            {
+                TargetAddr =
+                    CodeTarget ? P.Dest : static_cast<uint64_t>(*DataTarget->getAddress());
+                for(auto &Candidate :
+                    CodeTarget ? Module.findSymbols(*CodeTarget) : Module.findSymbols(*DataTarget))
+                    if(!Candidate.getAtEnd() && !Symbol)
+                        Symbol = &Candidate;
+                if(!Symbol)
+                {
+                    std::stringstream Name;
+                    Name << ".L_rvmat_" << std::hex << TargetAddr;
+                    Symbol = CodeTarget ? Module.addSymbol(Context, CodeTarget, Name.str())
+                                        : Module.addSymbol(Context, DataTarget, Name.str());
+                }
+                Addend = static_cast<int64_t>(P.Page - TargetAddr);
+            }
+        }
+        if(!Symbol || Code.empty())
         {
             std::stringstream Error;
             Error << "refusing RISC-V page materialization at 0x" << std::hex << High
-                  << ": no block holds target 0x" << P.Dest << ".";
+                  << ": no unique symbol names target 0x" << P.Dest << ".";
             Result.Errors.push_back(Error.str());
             return;
-        }
-        uint64_t TargetAddr = CodeTarget ? P.Dest : static_cast<uint64_t>(*DataTarget->getAddress());
-        gtirb::Symbol *Symbol = nullptr;
-        for(auto &Candidate :
-            CodeTarget ? Module.findSymbols(*CodeTarget) : Module.findSymbols(*DataTarget))
-            if(!Candidate.getAtEnd() && !Symbol)
-                Symbol = &Candidate;
-        if(!Symbol)
-        {
-            std::stringstream Name;
-            Name << ".L_rvmat_" << std::hex << TargetAddr;
-            Symbol = CodeTarget ? Module.addSymbol(Context, CodeTarget, Name.str())
-                                : Module.addSymbol(Context, DataTarget, Name.str());
         }
         auto &Block = *Code.begin();
         auto *Interval = Block.getByteInterval();
         uint64_t Offset = High - static_cast<uint64_t>(*Interval->getAddress());
-        int64_t Addend = static_cast<int64_t>(P.Page - TargetAddr);
-        Interval->addSymbolicExpression<gtirb::SymAddrConst>(
-            Offset, Addend, Symbol,
-            gtirb::SymAttributeSet{gtirb::SymAttribute::PCREL, gtirb::SymAttribute::HI});
+        Interval->addSymbolicExpression<gtirb::SymAddrConst>(Offset, Addend, Symbol, Attributes);
         if(Sizes)
             (*Sizes)[gtirb::Offset(Interval->getUUID(), Offset)] = 4;
         if(Anchors)
@@ -2458,8 +2498,8 @@ void materializeRiscvPages(gtirb::Context &Context, gtirb::Module &Module,
         std::stringstream Warning;
         Warning << "materialized RISC-V AUIPC page at 0x" << std::hex << High << ": target 0x"
                 << P.Dest << " (tier " << std::dec << P.Tier << "), page 0x" << std::hex << P.Page
-                << " = " << Symbol->getName() << (Addend < 0 ? "-0x" : "+0x")
-                << (Addend < 0 ? -Addend : Addend) << "; lows";
+                << " = " << Symbol->getName() << (Attributes.count(gtirb::SymAttribute::GOT) ? "@GOT" : "")
+                << (Addend < 0 ? "-0x" : "+0x") << (Addend < 0 ? -Addend : Addend) << "; lows";
         for(uint64_t Low : P.Members)
             Warning << " 0x" << Low;
         if(!P.Ignored.empty())
