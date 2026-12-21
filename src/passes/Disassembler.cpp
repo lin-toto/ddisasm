@@ -2438,7 +2438,8 @@ void materializeRiscvPages(gtirb::Context &Context, gtirb::Module &Module,
         {
             // %got_pcrel_hi(symbol): the consumer adds page - slot after the ADDI.
             std::vector<gtirb::Symbol *> Named;
-            for(auto &Candidate : Module.findSymbols(Got->second.first))
+            // GTIRB names drop the symbol version that the relocation fact keeps.
+            for(auto &Candidate : Module.findSymbols(stripSymbolVersion(Got->second.first)))
                 Named.push_back(&Candidate);
             Symbol = Named.size() == 1 && Got->second.second == 0 ? Named.front() : nullptr;
             Attributes = {gtirb::SymAttribute::GOT};
@@ -2496,6 +2497,9 @@ void materializeRiscvPages(gtirb::Context &Context, gtirb::Module &Module,
         Exported[High] = P.Dest;
 
         std::stringstream Warning;
+        // For a GOT page, print the page's offset from the slot the consumer adds back.
+        if(Attributes.count(gtirb::SymAttribute::GOT))
+            Addend = static_cast<int64_t>(P.Page - P.Dest);
         Warning << "materialized RISC-V AUIPC page at 0x" << std::hex << High << ": target 0x"
                 << P.Dest << " (tier " << std::dec << P.Tier << "), page 0x" << std::hex << P.Page
                 << " = " << Symbol->getName() << (Attributes.count(gtirb::SymAttribute::GOT) ? "@GOT" : "")
