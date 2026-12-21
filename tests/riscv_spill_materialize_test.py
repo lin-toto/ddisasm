@@ -93,6 +93,10 @@ SHAPES = {
 }
 
 
+SOURCE_COPY = HEAD.replace("sd a0,24(sp)\n", ".option push\n.option rvc\nc.mv s2,a0\n.option pop\n") + \
+    "li a0,0\ncall helper\nld s2,%pcrel_lo(.Lhi)(s2)\n" + TAIL + "helper:\n.cfi_startproc\nli a0,7\nret\n.cfi_endproc\n" + DATA
+
+
 def source(shape, change=lambda s: s):
     body, extra = SHAPES[shape]
     return change(HEAD + body + TAIL + extra + DATA)
@@ -242,6 +246,19 @@ class SpillMaterializeTests(unittest.TestCase):
                             .replace("lo_first: ld s1,%pcrel_lo(.Lhi)(a0)", "lo_first: ld s1,%pcrel_lo(.Lhi)(a0)\nadd s1,s1,tp")
                             + ".section .tbss,\"awT\",@nobits\n.p2align 3\ntvar: .zero 8\n"),
                      "GOT slot holds TLS data")
+
+    def test_register_copy(self):
+        # yyjson write_f64_raw: the page is copied with c.mv and a later low half uses the copy.
+        # Pairing leaves that low numeric against a %pcrel_hi page; the opt-in materializes.
+        copy = SOURCE_COPY
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = self.link(root, "bin", copy)
+            self.assertEqual(self.run_binary(binary), 0)
+            p = self.lift(root, binary)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(p.stderr.count("materialized RISC-V AUIPC page"), 1, p.stderr)
+            self.assertEqual(self.run_binary(self.relinked(root, insert_addi=True)), 0)
 
     def test_wrong_digest(self):
         with tempfile.TemporaryDirectory() as directory:
