@@ -94,7 +94,8 @@ SHAPES = {
 
 
 SOURCE_COPY = HEAD.replace("sd a0,24(sp)\n", ".option push\n.option rvc\nc.mv s2,a0\n.option pop\n") + \
-    "li a0,0\ncall helper\nld s2,%pcrel_lo(.Lhi)(s2)\n" + TAIL + "helper:\n.cfi_startproc\nli a0,7\nret\n.cfi_endproc\n" + DATA
+    "li a0,0\ncall helper\nld s2,%pcrel_lo(.Lhi)(s2)\n" + TAIL + "helper:\n.cfi_startproc\nli a0,7\nret\n.cfi_endproc\n" + DATA + \
+    ".bss\n.p2align 3\nfar: .zero 65536\n"  # keep the page away from the image end (no legacy raw-HI veto)
 
 
 def source(shape, change=lambda s: s):
@@ -259,6 +260,15 @@ class SpillMaterializeTests(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertEqual(p.stderr.count("materialized RISC-V AUIPC page"), 1, p.stderr)
             self.assertEqual(self.run_binary(self.relinked(root, insert_addi=True)), 0)
+
+    def test_register_copy_default_path_is_wrong(self):
+        # Documents the default-path bug that the opt-in avoids: without it the copy's low stays numeric.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = self.link(root, "bin", SOURCE_COPY)
+            p = self.lift(root, binary, flag=None)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertNotEqual(self.run_binary(self.relinked(root, insert_addi=False)), 0)
 
     def test_wrong_digest(self):
         with tempfile.TemporaryDirectory() as directory:
