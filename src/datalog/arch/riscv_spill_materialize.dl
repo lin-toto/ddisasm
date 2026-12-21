@@ -13,7 +13,7 @@
 // its HI's target, so all low halves of one AUIPC share one displacement.
 // T comes from the most direct evidence available. Candidates that complete
 // other addresses (recoloured slots, other AUIPCs merging at a reload) are
-// logged as ignored. Nothing here feeds back into symbolization: the C++
+// logged as ignored only within the target section; cross-section candidates refuse. Nothing here feeds back into symbolization: the C++
 // pass rewrites the expressions after the Datalog fixpoint.
 
 .decl riscv_mat_candidate(Hi:address)
@@ -125,16 +125,52 @@ riscv_mat_plan(Hi,Page,Dest,Tier):-
     riscv_mat_tier(Hi,Tier), riscv_mat_target(Hi,Dest), riscv_auipc(Hi,_,Page),
     !riscv_mat_refusal(Hi,_).
 
-// Low halves consistent with the target may lose a paired expression; any
-// other candidate is logged as ignored.
+// Collect all otherwise ignored lows before deciding whether a plan is safe.
+// This includes offset-only spill uses, which need not be riscv_mat_low rows.
+.decl riscv_mat_other(Hi:address,Lo:address,Other:address)
+riscv_mat_other(Hi,Lo,Other):-
+    riscv_mat_target(Hi,Dest), riscv_mat_low(Hi,Lo,Other,_), Other != Dest.
+riscv_mat_other(Hi,Lo,Other):-
+    riscv_mat_target(Hi,Dest), riscv_auipc(Hi,_,Page), riscv_spill_offset_only(Hi,Lo,_),
+    arch.memory_access(_,Lo,_,_,_,_,"NONE",_,Offset),
+    Other = as(as(Page,number)+Offset,address), Other != Dest.
+.decl riscv_mat_same_section(Hi:address,Other:address)
+riscv_mat_same_section(Hi,Other):-
+    riscv_mat_target(Hi,Dest), riscv_mat_other(Hi,_,Other),
+    loaded_section(Beg,End,_), Beg <= Dest, Dest < End, Beg <= Other, Other < End.
+riscv_mat_refusal(Hi,"ignored low completes an address outside the target section"):-
+    riscv_mat_other(Hi,_,Other), !riscv_mat_same_section(Hi,Other).
+
+// Low halves consistent with the target may lose a paired expression; other
+// candidates may be ignored only within the same relocated section.
 .decl riscv_mat_member(Hi:address,Lo:address)
 .output riscv_mat_member
 riscv_mat_member(Hi,Lo):- riscv_mat_plan(Hi,_,Dest,_), riscv_mat_low(Hi,Lo,Dest,_).
 .decl riscv_mat_ignored(Hi:address,Lo:address,Dest:address)
 .output riscv_mat_ignored
 riscv_mat_ignored(Hi,Lo,Other):-
-    riscv_mat_plan(Hi,_,Dest,_), riscv_mat_low(Hi,Lo,Other,_), Other != Dest.
-riscv_mat_ignored(Hi,Lo,Other):-
-    riscv_mat_plan(Hi,Page,Dest,_), riscv_spill_offset_only(Hi,Lo,_),
-    arch.memory_access(_,Lo,_,_,_,_,"NONE",_,Offset),
-    Other = as(as(Page,number)+Offset,address), Other != Dest.
+    riscv_mat_plan(Hi,_,_,_), riscv_mat_other(Hi,Lo,Other).
+
+// A copy of a raw page can have consumers missing from legacy pairing.
+// Do not follow a move that is itself a symbolized low: it produces an address.
+// This analysis is diagnostic only and never feeds symbolization or the plan.
+.decl riscv_page_copy(Hi:address,Def:address,Reg:register)
+riscv_page_copy(Hi,Copy,Dst):-
+    riscv_auipc(Hi,Src,_), reg_def_use.def_used(Hi,Src,Copy,_),
+    riscv_page_move(Copy,Dst,Src), !symbolic_operand_attribute(Copy,_,"LO").
+riscv_page_copy(Hi,Copy,Dst):-
+    riscv_page_copy(Hi,Def,Src), reg_def_use.def_used(Def,Src,Copy,_),
+    riscv_page_move(Copy,Dst,Src), !symbolic_operand_attribute(Copy,_,"LO").
+.decl riscv_page_move(EA:address,Dst:register,Src:register)
+riscv_page_move(EA,Dst,Src):-
+    arch.move_reg_reg(EA,Dst,Src), Dst != "ZERO", Dst != Src.
+riscv_page_move(EA,Dst,Src):-
+    instruction_get_operation(EA,"ADDI"),
+    arch.reg_arithmetic_operation(EA,Dst,Src,1,0), Dst != "ZERO", Dst != Src.
+.decl riscv_page_copy_low(Hi:address,Lo:address)
+.output riscv_page_copy_low
+riscv_page_copy_low(Hi,Lo):-
+    riscv_page_copy(Hi,Def,Reg), reg_def_use.def_used(Def,Reg,Lo,_),
+    (arch.memory_access(_,Lo,_,_,_,Reg,"NONE",_,_);
+     arch.reg_arithmetic_operation(Lo,_,Reg,1,_);
+     instruction_get_operation(Lo,"JALR"), instruction_get_op(Lo,1,Op), op_regdirect_contains_reg(Op,Reg)).
