@@ -84,6 +84,9 @@ SHAPES = {
     # The page is an outgoing stack argument read by the callee from its incoming area.
     "stack_argument": ("ld t0,24(sp)\nsd t0,0(sp)\ncall stackuser\nmv s2,a0\n",
                        "stackuser:\n.cfi_startproc\nld t1,0(sp)\ncallee_low: ld a0,%pcrel_lo(.Lhi)(t1)\nret\n.cfi_endproc\n"),
+    # Stack-guard shape: a GOT page stays live and reaches a callee.
+    "got_slot": ("ld a0,24(sp)\ncall gotuser\nmv s2,a0\n",
+                 "gotuser:\n.cfi_startproc\nld t1,%pcrel_lo(.Lhi)(a0)\nld a0,0(t1)\nret\n.cfi_endproc\n"),
     # lz4 shape: the slot is recoloured to an unrelated pointer later (plus a frame escape).
     "recoloured_slot": ("addi a0,sp,24\ncall reader\nmv s2,a0\nla t5,other\nsd t5,24(sp)\n"
                         "ld t5,24(sp)\nsb zero,0(t5)\n", SHAPES_READER),
@@ -133,21 +136,32 @@ class SpillMaterializeTests(unittest.TestCase):
                 return (f"{label}:\n{match[1]}auipc {match[2]},{match[3]}\n"
                         f"{match[1]}addi {match[2]},{match[2]},%pcrel_lo({label})\n")
             module = gtirb.IR.load_protobuf(str(root / "out.gtirb")).modules[0]
+            A = gtirb.SymbolicExpression.Attribute
             pages = module.aux_data["riscvMaterializedPcrelPages"].data
             expressions = {b.address + o: e for b in module.byte_intervals if b.address is not None
                            for o, e in b.symbolic_expressions.items()}
-            operands = {f"%pcrel_hi({e.symbol.name}{'' if not e.offset else f'{e.offset:+d}'})"
-                        for e in (expressions[high] for high in pages)}
-            text, n = re.subn(r"^(\s*)auipc (\w+),\s*(%pcrel_hi\([^)]*\))\s*$",
-                              lambda m: addi(m) if m[3] in operands else m[0], text, flags=re.M)
+            operands = {}
+            for high, target in pages.items():
+                e = expressions[high]
+                if A.GOT in e.attributes:  # the consumer restores the page offset from the slot
+                    word = int.from_bytes(next(module.code_blocks_on(high)).byte_interval.contents[
+                        high - next(module.code_blocks_on(high)).byte_interval.address:][:4], "little")
+                    page = high + (word & 0xfffff000) - ((word & 0x80000000) << 1)
+                    operands[f"%got_pcrel_hi({e.symbol.name})"] = page - target
+                else:
+                    operands[f"%pcrel_hi({e.symbol.name}{'' if not e.offset else f'{e.offset:+d}'})"] = 0
+            text, n = re.subn(r"^(\s*)auipc (\w+),\s*(%(?:got_)?pcrel_hi\([^)]*\))\s*$",
+                              lambda m: addi(m) + (f"{m[1]}addi {m[2]},{m[2]},{operands[m[3]]}\n"
+                                                   if operands[m[3]] else "") if m[3] in operands else m[0],
+                              text, flags=re.M)
             n = sum(text.count(f"addi {r},{r},%pcrel_lo(.Lmat") for r in ("a0", "a1", "a2", "t0", "t1"))
             self.assertEqual(n, len(pages), text)
         return self.link(root, "moved", text.replace(".option norelax", ""), data="0x23458")
 
-    def check_materialized(self, shape):
+    def check_materialized(self, shape, change=lambda s: s, got=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            binary = self.link(root, "bin", source(shape))
+            binary = self.link(root, "bin", source(shape, change))
             self.assertEqual(self.run_binary(binary), 0)
             strict = self.lift(root, binary, flag=None)
             self.assertNotEqual(strict.returncode, 0, strict.stderr)
@@ -165,8 +179,12 @@ class SpillMaterializeTests(unittest.TestCase):
             word = int.from_bytes(next(b for b in module.code_blocks_on(high)).byte_interval.contents[
                 high - next(module.code_blocks_on(high)).byte_interval.address:][:4], "little")
             page = high + (word & 0xfffff000) - ((word & 0x80000000) << 1)
-            self.assertEqual(hi.attributes, {A.PCREL, A.HI})
-            self.assertEqual(hi.symbol.referent.address + hi.offset, page)
+            self.assertEqual(A.GOT in hi.attributes, got)
+            if got:
+                self.assertEqual(hi.attributes, {A.GOT})
+            else:
+                self.assertEqual(hi.attributes, {A.PCREL, A.HI})
+                self.assertEqual(hi.symbol.referent.address + hi.offset, page)
             self.assertFalse([e for e in expressions.values() if A.LO in e.attributes
                               and e.symbol.referent is not None and e.symbol.referent.address == high])
             # Without the consumer's ADDI the moved program reads the wrong word.
@@ -181,6 +199,11 @@ class SpillMaterializeTests(unittest.TestCase):
 
     def test_stack_argument(self):
         self.check_materialized("stack_argument")
+
+    def test_got_slot(self):
+        self.check_materialized("got_slot", lambda s: s.replace(
+            "%pcrel_hi(target)", "%got_pcrel_hi(target)").replace(
+            "lo_first: ld s1,%pcrel_lo(.Lhi)(a0)", "lo_first: ld s1,%pcrel_lo(.Lhi)(a0)\nld s1,0(s1)"), got=True)
 
     def test_recoloured_slot(self):
         self.check_materialized("recoloured_slot")
@@ -203,7 +226,7 @@ class SpillMaterializeTests(unittest.TestCase):
 
     def test_tls_target(self):
         self.refused(source("call_argument", lambda s: s.replace(".data\n.p2align 3\npad:", ".section .tdata,\"awT\",@progbits\n.p2align 3\npad:")),
-                     "target is neither in a regular data section nor a code block start")
+                     "target is neither in a regular data section, a GOT slot nor a code block start")
 
     def test_one_past_end_address(self):
         # An ADDI naming the end of .data, which is also the start of .sdata.
