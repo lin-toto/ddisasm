@@ -2520,6 +2520,38 @@ void materializeRiscvPages(gtirb::Context &Context, gtirb::Module &Module,
     Module.addAuxData<gtirb::schema::RiscvMaterializedPcrelPages>(std::move(Exported));
 }
 
+// Inspect the final emission, after materialization has replaced any paired HI.
+void checkRiscvPageCopies(AnalysisPassResult &Result, gtirb::Module &Module,
+                         souffle::SouffleProgram &Program)
+{
+    auto *Rows = Program.getRelation("riscv_page_copy_low");
+    if(!Rows)
+        return;
+    auto Materialized = riscvMaterializedHighs(Program);
+    auto ExpressionAt = [&](uint64_t EA) -> const gtirb::SymbolicExpression * {
+        for(auto &Interval : Module.findByteIntervalsOn(gtirb::Addr(EA)))
+            if(auto *E = Interval.getSymbolicExpression(EA - static_cast<uint64_t>(*Interval.getAddress())))
+                return E;
+        return nullptr;
+    };
+    for(auto &Row : *Rows)
+    {
+        uint64_t High, Low;
+        Row >> High >> Low;
+        if(Materialized.count(High) || ExpressionAt(Low))
+            continue;
+        auto *E = ExpressionAt(High);
+        auto *H = E ? std::get_if<gtirb::SymAddrConst>(E) : nullptr;
+        if(!H || !H->Attributes.count(gtirb::SymAttribute::PCREL)
+              || !H->Attributes.count(gtirb::SymAttribute::HI))
+            continue;
+        std::stringstream Error;
+        Error << "refusing RISC-V lift: copied AUIPC page at 0x" << std::hex << High
+              << " reaches numeric low at 0x" << Low << "; relayout would change the page.";
+        Result.Errors.push_back(Error.str());
+    }
+}
+
 void checkRiscvOutsideGuesses(AnalysisPassResult &Result, gtirb::Module &Module,
                             souffle::SouffleProgram &Program)
 {

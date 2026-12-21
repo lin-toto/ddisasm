@@ -261,14 +261,23 @@ class SpillMaterializeTests(unittest.TestCase):
             self.assertEqual(p.stderr.count("materialized RISC-V AUIPC page"), 1, p.stderr)
             self.assertEqual(self.run_binary(self.relinked(root, insert_addi=True)), 0)
 
-    def test_register_copy_default_path_is_wrong(self):
-        # Documents the default-path bug that the opt-in avoids: without it the copy's low stays numeric.
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            binary = self.link(root, "bin", SOURCE_COPY)
-            p = self.lift(root, binary, flag=None)
-            self.assertEqual(p.returncode, 0, p.stderr)
-            self.assertNotEqual(self.run_binary(self.relinked(root, insert_addi=False)), 0)
+    def test_register_copy_default_path_refuses(self):
+        for copy in ("c.mv s2,a0", "mv s2,a0", "addi s2,a0,0"):
+            with self.subTest(copy=copy), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                binary = self.link(root, "bin", SOURCE_COPY.replace("c.mv s2,a0", copy)
+                                   .replace(".option rvc", ".option rvc" if copy.startswith("c.") else ".option norvc"),
+                                   data="0x203f0")
+                for flag in (None, "--riscv-spill-guess-sha256"):
+                    p = self.lift(root, binary, flag=flag)
+                    self.assertNotEqual(p.returncode, 0, p.stderr)
+                    self.assertIn("copied AUIPC page", p.stderr)
+
+    def test_cross_section_ignored_low_refuses(self):
+        self.refused(source("recoloured_slot").replace(
+            "sb zero,0(t5)", "sb zero,-8(t5)").replace(
+            "pad: .zero 72", "pad: .zero 0"),
+            "ignored low completes an address outside the target section")
 
     def test_wrong_digest(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -6,7 +6,7 @@ pairing still refuse: spill escapes, "multiple completed addresses" and blocked
 legacy pairs whose raw page escapes. It also takes AUIPCs whose page is copied
 into another register (`c.mv`): DDisasm links low halves through the AUIPC's own
 register only, so the default pairing leaves a low through the copy numeric (a
-silent miscompile in the default path, kept unchanged). Otherwise precedence is
+silent miscompile that now refuses in the default path). Otherwise precedence is
 certified > guessed pair > materialized; the 29 lifts the guess accepts in the
 census produce identical assembly with this flag.
 
@@ -32,12 +32,16 @@ so all low halves of one AUIPC share one immediate. `T` comes from the most
 direct evidence: the AUIPC as the unique reaching register definition, then
 register/stack def-use links, then the certificate walk (then a zero-offset
 copy). Candidates from equal-offset (recoloured) slot reloads and other merged
-AUIPCs that complete other addresses are listed as ignored in the warning.
+AUIPCs that complete other addresses are listed as ignored only if those addresses
+remain inside the target section. A candidate outside that section, including
+one outside all loaded sections, refuses the lift. This applies to offset-only
+spill uses as well as candidates in lower-priority tiers.
 
 ## Refusals
 
 - low halves at the chosen tier complete different addresses;
 - no low half names a target;
+- an ignored low completes an address outside the target section;
 - the target is not in a regular, non-TLS, non-executable data section (across
   each memory low's width), a GOT slot loaded by 8-byte loads only, or a code
   block start named only by address-producing lows;
@@ -57,3 +61,10 @@ converter rejects the unknown warning.
 
 Tests: `tests/riscv_spill_materialize_test.py` relinks the printed lift with code
 and data moved and runs it under qemu-riscv64.
+
+Without materialization, register def-use follows page copies (`c.mv`, `mv`,
+`addi rd,rs,0`) and chains of those copies. After emission, a PC-relative HI
+whose copy feeds a numeric memory, arithmetic or JALR low refuses, even with
+`--allow-ambiguous-data-pointers`. Symbolized lows and materialized pages remain
+valid. Moves that already have a symbolic LO produce an address rather than
+copying the raw page and are not followed as raw-page copies.
