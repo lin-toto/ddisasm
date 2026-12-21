@@ -99,6 +99,11 @@ riscv_mat_refusal(Hi,"GOT slot names more than one symbol"):-
     riscv_mat_got(Hi,S1,A1), riscv_mat_got(Hi,S2,A2), (S1 != S2; A1 != A2).
 riscv_mat_refusal(Hi,"GOT slot names more than one symbol"):-
     riscv_mat_got(Hi,_,_), riscv_mat_got_local(Hi,_).
+// A TLS slot holds an offset, not an address: a plain GOT name would change it.
+riscv_mat_refusal(Hi,"GOT slot holds TLS data"):-
+    riscv_mat_got_any(Hi), riscv_mat_target(Hi,Dest),
+    (relocation(Dest,Type,_,_,_,_,_), contains("TLS",Type);
+     riscv_tls_initial_exec_slot(_,_,Dest,_)).
 riscv_mat_refusal(Hi,"memory low half crosses the section end"):-
     riscv_mat_data(Hi,Name), loaded_section(_,End,Name), riscv_mat_tier(Hi,Tier),
     riscv_mat_low(Hi,Lo,Dest,Tier), riscv_mat_width(Lo,Width), Dest+Width > End.

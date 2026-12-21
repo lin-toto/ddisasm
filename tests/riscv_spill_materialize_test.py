@@ -236,6 +236,13 @@ class SpillMaterializeTests(unittest.TestCase):
                             + "data_end:\n.section .sdata,\"aw\",@progbits\n.dword 7\n"),
                      "address low half at a section boundary")
 
+    def test_tls_initial_exec_slot(self):
+        # The IE GOT slot holds a TP offset; a plain GOT name would load an address instead.
+        self.refused(source("got_slot", lambda s: s.replace("%pcrel_hi(target)", "%tls_ie_pcrel_hi(tvar)")
+                            .replace("lo_first: ld s1,%pcrel_lo(.Lhi)(a0)", "lo_first: ld s1,%pcrel_lo(.Lhi)(a0)\nadd s1,s1,tp")
+                            + ".section .tbss,\"awT\",@nobits\n.p2align 3\ntvar: .zero 8\n"),
+                     "GOT slot holds TLS data")
+
     def test_wrong_digest(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
