@@ -2549,6 +2549,7 @@ symbolic_expr_from_relocation(EA,Size,"",0,Dest):-
 #include "riscv_outside_section.dl"
 #include "riscv_spill_certificate.dl"
 #include "riscv_spill_guess.dl"
+#include "riscv_spill_materialize.dl"
 
 #include "riscv_retained_evidence.dl"
 

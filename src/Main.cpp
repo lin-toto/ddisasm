@@ -154,6 +154,9 @@ int main(int argc, char **argv)
         "ignore-errors", "Return success even if there are disassembly errors.")(
         "riscv-spill-guess-sha256", po::value<std::string>(),
         "Guess spilled AUIPC pairing only for the input with this SHA-256 digest.")(
+        "riscv-spill-materialize-sha256", po::value<std::string>(),
+        "Also materialize the original page of each AUIPC that is still refused, "
+        "only for the input with this SHA-256 digest (implies the pairing guess).")(
         "allow-ambiguous-data-pointers",
         "Allow legacy guesses for ELF data words without pointer relocation evidence; "
         "warn about affected objects. Prefer PIE or a link with --emit-relocs.")(
@@ -247,9 +250,11 @@ int main(int argc, char **argv)
     std::cerr << "Building the initial gtirb representation " << std::flush;
     auto StartBuildZeroIR = std::chrono::high_resolution_clock::now();
     std::string Filename = vm["input-file"].as<std::string>();
-    if(vm.count("riscv-spill-guess-sha256"))
+    for(const std::string Option : {"riscv-spill-guess-sha256", "riscv-spill-materialize-sha256"})
     {
-        const auto Key = vm["riscv-spill-guess-sha256"].as<std::string>();
+        if(!vm.count(Option))
+            continue;
+        const auto Key = vm[Option].as<std::string>();
         std::ifstream Input(Filename, std::ios::binary);
         char Magic[4] = {};
         Input.read(Magic, 4);
@@ -269,7 +274,7 @@ int main(int argc, char **argv)
             Hash.wait();
             if(Hash.exit_code() != 0 || Key.size() != 64 || Actual != Key)
             {
-                std::cerr << "ERROR: --riscv-spill-guess-sha256 does not match input\n";
+                std::cerr << "ERROR: --" << Option << " does not match input\n";
                 return 1;
             }
         }
@@ -336,8 +341,10 @@ int main(int argc, char **argv)
         if(vm.count(Option))
             RiscvJumpTableOptions.emplace_back(Option);
     }
-    if(vm.count("riscv-spill-guess-sha256"))
+    if(vm.count("riscv-spill-guess-sha256") || vm.count("riscv-spill-materialize-sha256"))
         RiscvJumpTableOptions.emplace_back("riscv-spill-guess");
+    if(vm.count("riscv-spill-materialize-sha256"))
+        RiscvJumpTableOptions.emplace_back("riscv-spill-materialize");
     Pipeline.push<DisassemblyPass>(vm.count("self-diagnose") != 0, vm.count("ignore-errors") != 0,
                                    vm.count("no-cfi-directives") != 0,
                                    vm.count("allow-ambiguous-data-pointers") != 0,
