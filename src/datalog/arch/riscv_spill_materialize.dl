@@ -21,6 +21,11 @@ riscv_mat_candidate(Hi):-
     option("riscv-spill-materialize"), riscv_spilled_auipc_escape(Hi,_,_).
 riscv_mat_candidate(Hi):-
     option("riscv-spill-materialize"), riscv_unresolved_pcrel_reference(Hi,_,_).
+// A page copied into another register (c.mv): low halves through the copy are
+// not linked to the AUIPC, so a paired emission would leave them numeric.
+riscv_mat_candidate(Hi):-
+    option("riscv-spill-materialize"), riscv_auipc(Hi,Reg,_),
+    reg_def_use.def_used(Hi,Reg,EA,_), arch.move_reg_reg(EA,Dst,Reg), Dst != Reg.
 // A blocked legacy pair: its raw page escapes unproven, so it stays numeric.
 riscv_mat_candidate(Hi):-
     option("riscv-spill-materialize"), riscv_legacy_numeric_code_conflict(Hi,_,_).
