@@ -2407,6 +2407,186 @@ jump_table_start(EAJump,4,TableStart,TableStart,1):-
     riscv_relative_jump_table_base(EAJump,TableStart).
 
 /**
+Relative data tables. Clang turns a table of pointers into 32-bit distances
+from the table (`reltable.*`):
+
+    slli  index, index, 2
+    add   address, index, table
+    lw    distance, 0(address)
+    add   pointer, table, distance
+
+No jump follows, so the jump-table rules never see it. The distances survive
+relayout while table and target stay in one section. They break without a
+message when the target is in another one, for example .rodata to .data.rel.ro.
+*/
+.decl riscv_relative_table_access(EALoad:address,EAIndexed:address,IndexReg:register,EASum:address,TableStart:address)
+
+.decl riscv_relative_data_table_access(EALoad:address,EAIndexed:address,IndexReg:register,TableStart:address)
+
+// The table address at a use, also through a spill. The reaching store of this
+// very reload is known here; it need not survive to the end of its block.
+.decl riscv_relative_data_table_base(EABase:address,Reg:register,EAUse:address)
+
+riscv_relative_data_table_base(EABase,Reg,EAUse):-
+    riscv_split_base_use(EABase,Reg,EAUse).
+
+riscv_relative_data_table_base(EABase,Reg,EAUse):-
+    riscv_split_load(_,EABase,_,_),
+    reg_def_use.def_used(EABase,StoredReg,EAStore,_),
+    arch.store(EAStore,_,StoreIndex,StoredReg,StoreBase,"NONE",_,StorePos),
+    stack_def_use.def_used(EAStore,[StoreBase,StorePos],EAReload,[LoadBase,LoadPos],_),
+    arch.load(EAReload,LoadIndex,_,Reg,LoadBase,"NONE",_,LoadPos),
+    instruction_memory_access_size(EAStore,StoreIndex,8),
+    instruction_memory_access_size(EAReload,LoadIndex,8),
+    reg_def_use.def_used(EAReload,Reg,EAUse,_).
+
+riscv_relative_table_access(EALoad,EAIndexed,IndexReg,EASum,TableStart):-
+    riscv_split_load(_,EABase,_,TableStart),
+    riscv_relative_data_table_base(EABase,BaseReg,EAIndexed),
+    arch.reg_reg_arithmetic_operation(EAIndexed,AddressReg,IndexReg,BaseReg,1,0),
+    IndexReg != BaseReg,
+    reg_def_use.def_used(EAIndexed,AddressReg,EALoad,_),
+    arch.memory_access("LOAD",EALoad,_,_,DistanceReg,AddressReg,"NONE",_,0),
+    (
+        instruction_get_operation(EALoad,"LW");
+        instruction_get_operation(EALoad,"C.LW")
+    ),
+    reg_def_use.def_used(EALoad,DistanceReg,EASum,_),
+    riscv_split_load(_,EASumBase,_,TableStart),
+    riscv_relative_data_table_base(EASumBase,SumBaseReg,EASum),
+    arch.reg_reg_arithmetic_operation(EASum,_,DistanceReg,SumBaseReg,1,0),
+    DistanceReg != SumBaseReg.
+
+// The same shape followed by a jump is a switch. Its table belongs to the
+// jump-table rules, which also give the jump its targets.
+.decl riscv_relative_table_jump(EASum:address,EAJump:address)
+
+riscv_relative_table_jump(EASum,EAJump):-
+    riscv_relative_table_access(_,_,_,EASum,_),
+    reg_def_use.def_used(EASum,Reg,EAJump,_),
+    (reg_jump(EAJump,Reg); reg_call(EAJump,Reg)).
+
+riscv_relative_data_table_access(EALoad,EAIndexed,IndexReg,TableStart):-
+    riscv_relative_table_access(EALoad,EAIndexed,IndexReg,EASum,TableStart),
+    !riscv_relative_table_jump(EASum,_),
+    !jump_table_start(_,_,TableStart,_,_).
+
+// A switch that is visible here but was not recognized there would keep raw
+// entries and have no targets. Never silent (checked in C++).
+.decl riscv_unrecognized_switch(EAJump:address,TableStart:address)
+.output riscv_unrecognized_switch
+
+riscv_unrecognized_switch(EAJump,TableStart):-
+    riscv_relative_table_access(_,_,_,EASum,TableStart),
+    riscv_relative_table_jump(EASum,EAJump),
+    !jump_table_start(EAJump,_,TableStart,_,_).
+
+/**
+The words from the start of the table on that decode as entries, up to the
+start of the next known object. This is what the table may contain, not proof
+of where it ends.
+*/
+.decl riscv_known_object_start(EA:address)
+
+riscv_known_object_start(EA):-
+    defined_symbol(EA,_,_,_,_,_,_,_,Name),
+    !match("[$][dx].*",Name).
+
+riscv_known_object_start(EA):-
+    riscv_split_load(_,_,_,EA).
+
+riscv_known_object_start(EA):-
+    loaded_section(EA,_,_).
+
+riscv_known_object_start(EA):-
+    loaded_section(_,EA,_).
+
+.decl riscv_relative_data_table_word(TableStart:address,EA:address,Dest:address)
+
+riscv_relative_data_table_word(TableStart,TableStart,Dest):-
+    riscv_relative_data_table_access(_,_,_,TableStart),
+    data_word(TableStart,4,Distance),
+    Dest = as(as(TableStart,number)+Distance,address),
+    loaded_section(Beg,End,_), Beg <= Dest, Dest < End.
+
+riscv_relative_data_table_word(TableStart,EA,Dest):-
+    riscv_relative_data_table_word(TableStart,Previous,_),
+    EA = Previous+4,
+    !riscv_known_object_start(EA),
+    data_word(EA,4,Distance),
+    Dest = as(as(TableStart,number)+Distance,address),
+    loaded_section(Beg,End,_), Beg <= Dest, Dest < End.
+
+/**
+The proven last entry. Either the symbol of the table gives its size. Or the
+bound of this very index is known, and every word up to it decodes as an entry
+with no other object starting in between. A bound alone is not enough: it may
+be a mere range of the index type and reach into the next object.
+*/
+.decl riscv_relative_data_table_symbol_end(TableStart:address,Last:address)
+
+riscv_relative_data_table_symbol_end(TableStart,TableStart+Size-4):-
+    riscv_relative_data_table_access(_,_,_,TableStart),
+    defined_symbol(TableStart,Size,"OBJECT",_,_,_,_,_,_),
+    Size >= 4, Size % 4 = 0.
+
+.decl riscv_relative_data_table_index_end(TableStart:address,Last:address)
+
+riscv_relative_data_table_index_end(TableStart,TableStart+as(Value,unsigned)*4):-
+    riscv_relative_data_table_access(_,EAIndexed,IndexReg,TableStart),
+    reg_def_use.def_used(EAScale,IndexReg,EAIndexed,_),
+    riscv_scale_index_by_4_source(EAScale,IndexReg,Source),
+    code_in_block(EAScale,Block),
+    (
+        !reg_def_use.block_last_def(EAScale,_,Source),
+        last_value_reg_limit(_,Block,Source,Value,"MAX",_)
+        ;
+        reg_def_use.block_last_def(EAScale,EADef,Source), UNUSED(Block),
+        last_value_reg_limit(EADef,_,Source,Value,"MAX",_)
+    ),
+    Value >= 0.
+
+.decl riscv_relative_data_table_end(TableStart:address,Last:address)
+
+riscv_relative_data_table_end(TableStart,Last):-
+    riscv_relative_data_table_symbol_end(TableStart,Last),
+    riscv_relative_data_table_word(TableStart,Last,_).
+
+riscv_relative_data_table_end(TableStart,Last):-
+    !riscv_relative_data_table_symbol_end(TableStart,_),
+    riscv_relative_data_table_index_end(TableStart,_),
+    Last = max End:{riscv_relative_data_table_index_end(TableStart,End)},
+    riscv_relative_data_table_word(TableStart,Last,_).
+
+// Only distances into another section break. Tables without one stay as they are.
+.decl riscv_relative_data_table_crosses(TableStart:address,EA:address)
+
+riscv_relative_data_table_crosses(TableStart,EA):-
+    riscv_relative_data_table_word(TableStart,EA,Dest),
+    loaded_section(Beg,End,_), Beg <= TableStart, TableStart < End,
+    (Dest < Beg; Dest >= End).
+
+.decl riscv_unproven_relative_data_table(TableStart:address,EALoad:address,EA:address)
+.output riscv_unproven_relative_data_table
+
+riscv_unproven_relative_data_table(TableStart,EALoad,EA):-
+    riscv_relative_data_table_crosses(TableStart,EA),
+    !riscv_relative_data_table_end(TableStart,_),
+    riscv_relative_data_table_access(EALoad,_,_,TableStart).
+
+symbol_minus_symbol_candidate(EA,4,TableStart,Dest,1,0):-
+    riscv_relative_data_table_end(TableStart,Last),
+    riscv_relative_data_table_crosses(TableStart,Crossing), Crossing <= Last,
+    riscv_relative_data_table_word(TableStart,EA,Dest), EA <= Last.
+
+// Without proof of the end the lift is refused. The override guesses all words
+// that decode, and names the table in a warning (checked in C++).
+symbol_minus_symbol_candidate(EA,4,TableStart,Dest,1,0):-
+    option("allow-ambiguous-data-pointers"),
+    riscv_unproven_relative_data_table(TableStart,_,_),
+    riscv_relative_data_table_word(TableStart,EA,Dest).
+
+/**
 RV64 medlow code commonly uses 32-bit absolute code-address tables:
 
     slli  index, index, 2

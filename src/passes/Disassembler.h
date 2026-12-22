@@ -42,6 +42,9 @@ void checkRiscvOutsideGuesses(AnalysisPassResult &Result, gtirb::Module &Module,
 void checkRiscvAmbiguousAbsolutes(AnalysisPassResult &Result, souffle::SouffleProgram &Program,
                                   bool AllowAmbiguousDataPointers);
 
+void checkRiscvRelativeDataTables(AnalysisPassResult &Result, souffle::SouffleProgram &Program,
+                                  bool AllowAmbiguousDataPointers);
+
 void checkRiscvSpilledAuipcEscapes(AnalysisPassResult &Result,
                                    souffle::SouffleProgram &Program);
 void performSanityChecks(AnalysisPassResult &Result, souffle::SouffleProgram &Program,

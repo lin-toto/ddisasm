@@ -98,6 +98,7 @@ void DisassemblyPass::transformImpl(AnalysisPassResult& Result, gtirb::Context& 
     if(!Result.Errors.empty())
         return;
     checkRiscvAmbiguousAbsolutes(Result, *Program, AllowAmbiguousDataPointers);
+    checkRiscvRelativeDataTables(Result, *Program, AllowAmbiguousDataPointers);
     auto PlainWords = checkAmbiguousDataPointers(Result, *Program, AllowAmbiguousDataPointers);
     if(!Result.Errors.empty())
         return;

@@ -2216,6 +2216,53 @@ void checkRiscvAmbiguousAbsolutes(AnalysisPassResult &Result, souffle::SoufflePr
     Messages.push_back(Message.str());
 }
 
+// A table of 32-bit distances to objects in another section whose end is not
+// proven. Never decided in silence: refused, or guessed with a named warning.
+void checkRiscvRelativeDataTables(AnalysisPassResult &Result, souffle::SouffleProgram &Program,
+                                  bool AllowAmbiguousDataPointers)
+{
+    if(auto *Switches = Program.getRelation("riscv_unrecognized_switch"))
+    {
+        std::set<std::pair<uint64_t, uint64_t>> Sites;
+        for(auto &Output : *Switches)
+        {
+            uint64_t Jump, Table;
+            Output >> Jump >> Table;
+            Sites.emplace(Jump, Table);
+        }
+        for(auto [Jump, Table] : Sites)
+        {
+            std::stringstream Text;
+            Text << "unrecognized RISC-V switch at 0x" << std::hex << Jump << " with table 0x" << Table
+                 << ": its entries stay numbers and its targets are unknown.";
+            auto &Messages = AllowAmbiguousDataPointers ? Result.Warnings : Result.Errors;
+            Messages.push_back(Text.str());
+        }
+    }
+    auto *Unproven = Program.getRelation("riscv_unproven_relative_data_table");
+    if(!Unproven || Unproven->size() == 0)
+        return;
+    std::map<uint64_t, std::pair<std::set<uint64_t>, std::set<uint64_t>>> Tables;
+    for(auto &Output : *Unproven)
+    {
+        uint64_t Table, Load, Entry;
+        Output >> Table >> Load >> Entry;
+        Tables[Table].first.insert(Load);
+        Tables[Table].second.insert(Entry);
+    }
+    std::stringstream Message;
+    Message << (AllowAmbiguousDataPointers ? "Guessing" : "Refusing")
+            << " the end of relative data tables that point into another section.\n";
+    for(const auto &[Table, Sites] : Tables)
+        Message << "\trelative data table at 0x" << std::hex << Table << " read at 0x"
+                << *Sites.first.begin() << ": " << std::dec << Sites.second.size()
+                << " possible entries into another section, end not proven\n";
+    Message << "Link with --emit-relocs and retain the static relocation tables. "
+               "--allow-ambiguous-data-pointers takes every word that decodes as an entry.";
+    auto &Messages = AllowAmbiguousDataPointers ? Result.Warnings : Result.Errors;
+    Messages.push_back(Message.str());
+}
+
 // A spilled-AUIPC pair that remains numeric cannot survive relayout. This is
 // fatal (and is not waived by --ignore-errors or by the ambiguous-data-pointer
 // override) so the numeric fallback can never pass silently again.
