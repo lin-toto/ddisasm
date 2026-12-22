@@ -1447,6 +1447,27 @@ riscv_materialized_address_def(EALo,Reg,Dest):-
     instruction_get_dest_op(EALo,_,Op),
     op_regdirect_contains_reg(Op,Reg).
 
+/**
+A pointer into the section that ends at SectionEnd: as first formed, copied, or
+moved by constants. A loop compares the advanced pointer with the end.
+*/
+.decl riscv_section_cursor(EA:address,Reg:register,SectionBeg:address,SectionEnd:address)
+
+riscv_section_cursor(EA,Reg,Beg,End):-
+    riscv_address_materialization_pair(_,_,End),
+    loaded_section(Beg,End,_),
+    riscv_materialized_address_def(EA,Reg,Start),
+    Start >= Beg, Start < End.
+
+riscv_section_cursor(EANext,Next,Beg,End):-
+    riscv_section_cursor(EA,Reg,Beg,End),
+    reg_def_use.def_used(EA,Reg,EANext,_),
+    (
+        arch.reg_arithmetic_operation(EANext,Next,Reg,1,_)
+        ;
+        arch.move_reg_reg(EANext,Next,Reg)
+    ).
+
 riscv_split_load_section_end(EAHi,EALo,Dest):-
     riscv_address_materialization_pair(EAHi,EALo,Dest),
     loaded_section(Beg,Dest,_),
@@ -1456,9 +1477,7 @@ riscv_split_load_section_end(EAHi,EALo,Dest):-
         cmp_reg_to_reg(EASub,EndReg,StartReg)
     ),
     reg_def_use.def_used(EAStart,StartReg,EASub,_),
-    riscv_materialized_address_def(EAStart,StartReg,Start),
-    Start >= Beg,
-    Start < Dest.
+    riscv_section_cursor(EAStart,StartReg,Beg,Dest).
 
 boundary_sym_expr(EALo,Dest,"split-load section end"):-
     riscv_split_load_section_end(_,EALo,Dest).
