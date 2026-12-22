@@ -1,5 +1,6 @@
 """A loop that stops at the end of its section, where the next section starts: the bound belongs to the first one."""
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -112,10 +113,16 @@ class RiscvSectionEndLoopTests(unittest.TestCase):
         """It compares an address with itself. The linker forms both from the global pointer."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root/'t.c').write_text('int data = 3; int main(int c, char **v) { return data - 3; }')
+            (root/'t.c').write_text('long data = 3; int main(int c, char **v) { return data - 3; }')
             for flags in ((), ('-no-pie',)):
                 with self.subTest(flags=flags):
                     subprocess.run([CC, *flags, str(root/'t.c'), '-o', str(root/'t')], check=True, capture_output=True)
+                    if flags:
+                        sections = subprocess.run(['riscv64-linux-gnu-readelf', '-SW', str(root/'t')], check=True,
+                                                  capture_output=True, text=True).stdout
+                        end, start = (re.search(r'\.'+n+r'\s+PROGBITS\s+(\w+)\s+\w+\s+(\w+)', sections).groups()
+                                      for n in ('data', 'sdata'))
+                        self.assertEqual(sum(int(x, 16) for x in end), int(start[0], 16), 'the sections must touch')
                     lift = subprocess.run(['ddisasm', str(root/'t'), '--ir', str(root/'t.gtirb'), '-j', '1'],
                                           check=True, capture_output=True, text=True)
                     self.assertNotIn('without proof', lift.stdout+lift.stderr)
