@@ -2171,30 +2171,40 @@ PlainDataWords checkAmbiguousDataPointers(AnalysisPassResult &Result,
 void checkRiscvAmbiguousAbsolutes(AnalysisPassResult &Result, souffle::SouffleProgram &Program,
                                   bool AllowAmbiguousDataPointers)
 {
-    if(auto *SymbolOnly = Program.getRelation("riscv_symbol_only_absolute"))
-    {
-        std::map<std::tuple<uint64_t, uint64_t, uint64_t>, std::string> Named;
-        for(auto &Output : *SymbolOnly)
+    // Relations of (upper half, lower half, value[, name]): one warning for each site.
+    auto Report = [&](const char *Relation, const char *Text, bool HasName) {
+        std::map<std::tuple<uint64_t, uint64_t, uint64_t>, std::string> Sites;
+        for(auto &Output : *Program.getRelation(Relation))
         {
             uint64_t High, Low, Value;
             std::string Name;
-            Output >> High >> Low >> Value >> Name;
-            auto [It, New] = Named.try_emplace({High, Low, Value}, Name);
+            Output >> High >> Low >> Value;
+            if(HasName)
+                Output >> Name;
+            auto [It, New] = Sites.try_emplace({High, Low, Value}, Name);
             if(!New && Name < It->second)
                 It->second = Name;
         }
-        for(const auto &[Site, Name] : Named)
+        for(const auto &[Site, Name] : Sites)
         {
             auto [High, Low, Value] = Site;
             std::stringstream Warning;
-            Warning << "LUI constant kept as an address only because a symbol is at its value: "
-                    << "0x" << std::hex << High << " with low half at 0x" << Low << " (value 0x"
-                    << Value << ", symbol " << Name << ").";
+            Warning << Text << ": 0x" << std::hex << High << " with low half at 0x" << Low
+                    << " (value 0x" << Value << (HasName ? ", " : "") << Name << ").";
             Result.Warnings.push_back(Warning.str());
         }
-    }
+    };
+    if(!Program.getRelation("riscv_ambiguous_absolute"))
+        return;
+    Report("riscv_name_only_absolute",
+           "LUI constant kept as an address only because a name is at its value", true);
+    Report("riscv_medlow_absolute",
+           "LUI constant kept as an address only because no compiled function reaches data with AUIPC",
+           false);
+    Report("riscv_numeric_absolute", "LUI constant kept as a number although it equals an address",
+           false);
     auto *Ambiguous = Program.getRelation("riscv_ambiguous_absolute");
-    if(!Ambiguous || Ambiguous->size() == 0)
+    if(Ambiguous->size() == 0)
         return;
     std::set<std::tuple<uint64_t, uint64_t, uint64_t>> Sites;
     for(auto &Output : *Ambiguous)

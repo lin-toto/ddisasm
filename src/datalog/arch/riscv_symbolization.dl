@@ -815,6 +815,50 @@ riscv_absolute_split_load(EAHi,EALo,IndexLo,Dest):-
 // or scalar-logic use) can still override an exact-symbol coincidence.
 .decl riscv_scored_absolute_split_load(EAHi:address,EALo:address,IndexLo:operand_index,Dest:address)
 
+/**
+Start-up code mixes both forms in every code model. It has no unwind entry,
+except for the function at the entry point.
+*/
+.decl riscv_compiled_function(Beg:address,End:address)
+
+riscv_compiled_function(Beg,End):-
+    binary_type("EXEC"),
+    metadata_function_extent(Beg,End),
+    entry_point(Entry),
+    (Entry < Beg; Entry >= End).
+
+// GOT slots do not count: medlow code reaches thread-local offsets and weak
+// symbols through the GOT with AUIPC, too.
+.decl riscv_auipc_data_page(EAPage:address)
+
+riscv_auipc_data_page(EAPage):-
+    binary_type("EXEC"),
+    riscv_split_load(EAPage,_,_,Data),
+    data_segment(BegData,EndData),
+    BegData <= Data, Data < EndData,
+    !riscv_got_slot_page(EAPage).
+
+.decl riscv_got_slot_page(EAPage:address)
+
+riscv_got_slot_page(EAPage):-
+    riscv_split_load(EAPage,_,_,Slot),
+    loaded_section(BegGot,EndGot,".got"),
+    BegGot <= Slot, Slot < EndGot.
+
+.decl riscv_compiled_auipc_data_page(EAPage:address)
+
+riscv_compiled_auipc_data_page(EAPage):-
+    riscv_auipc_data_page(EAPage),
+    riscv_compiled_function(Beg,End),
+    Beg <= EAPage, EAPage < End.
+
+// No compiled function reaches data through AUIPC.
+.decl riscv_medlow_file()
+
+riscv_medlow_file():-
+    binary_isa("RISCV64"), binary_type("EXEC"),
+    !riscv_compiled_auipc_data_page(_).
+
 riscv_scored_absolute_split_load(EAHi,EALo,IndexLo,Dest):-
     riscv_absolute_split_load(EAHi,EALo,IndexLo,Dest),
     !elf_absolute_operand_without_relocation(EAHi,1),
@@ -827,6 +871,10 @@ riscv_scored_absolute_split_load(EAHi,EALo,IndexLo,Dest):-
         ;
         symbolic_operand_total_points(EAHi,1,Points),
         Points > 0
+        ;
+        // The callback of a call, for example to atexit.
+        metadata_function_extent(Dest,_),
+        riscv_medlow_file()
     ).
 
 /**
@@ -836,7 +884,10 @@ accepted without any score.  So a scored pair also needs evidence:
 
 - a relocation on either half,
 - a symbol or a section boundary exactly at the target (start-up code names
-  boundaries whose symbols a stripped program no longer has), or
+  boundaries whose symbols a stripped program no longer has); a number can equal
+  it, too, so this alone is reported, or
+- a comparison with a second construction of the same value: the start-up code
+  compares two boundaries that coincide, while a compiler folds equal numbers, or
 - a use of the completed value itself as a pointer: the low half accesses
   memory, or the value (also after register copies) is the base of an access,
   the target of a jump or call, or the base that a scaled index is added to.
@@ -910,7 +961,21 @@ riscv_symbol_names_object(EA,Name):-
         Scope != "LOCAL"
     ).
 
-// Kind is "symbol" if a symbol at the target is the only sign, else "proof".
+// What the program names at EA: a symbol, or a section boundary.
+.decl riscv_named_address(EA:address,Name:symbol)
+
+riscv_named_address(EA,cat("symbol ",Name)):-
+    riscv_symbol_names_object(EA,Name).
+
+riscv_named_address(EA,Name):-
+    riscv_scored_absolute_split_load(_,_,_,EA),
+    (
+        loaded_section(EA,_,Section), Name = cat("start of ",Section)
+        ;
+        loaded_section(_,EA,Section), Name = cat("end of ",Section)
+    ).
+
+// Kind is "name" if a name at the target is the only sign, else "proof".
 .decl riscv_absolute_low_evidence(EALo:address,Kind:symbol)
 
 .decl riscv_absolute_high_evidence(EAHi:address,Kind:symbol)
@@ -926,17 +991,23 @@ riscv_absolute_low_evidence(EALo,"proof"):-
         instruction_has_relocation(EALo,_)
     ).
 
-riscv_absolute_low_evidence(EALo,"symbol"):-
-    riscv_scored_absolute_split_load(_,EALo,_,Dest),
-    riscv_symbol_names_object(Dest,_).
-
 riscv_absolute_low_evidence(EALo,"proof"):-
-    riscv_scored_absolute_split_load(_,EALo,_,Dest),
+    riscv_scored_absolute_split_load(EAHi,EALo,_,Dest),
+    riscv_scored_absolute_split_load(EAOtherHi,EAOther,_,Dest),
+    EAOtherHi != EAHi, EAOther != EALo,
+    reg_def_use.def_used(EALo,Reg,EAUse,_),
+    reg_def_use.def_used(EAOther,OtherReg,EAUse,_),
     (
-        loaded_section(Dest,_,_)
+        cmp_reg_to_reg(EAUse,Reg,OtherReg)
         ;
-        loaded_section(_,Dest,_)
+        arch.reg_reg_arithmetic_operation(EAUse,_,Reg,OtherReg,-1,0)
+        ;
+        arch.reg_reg_arithmetic_operation(EAUse,_,OtherReg,Reg,-1,0)
     ).
+
+riscv_absolute_low_evidence(EALo,"name"):-
+    riscv_scored_absolute_split_load(_,EALo,_,Dest),
+    riscv_named_address(Dest,_).
 
 riscv_absolute_low_evidence(EALo,Kind):-
     riscv_scored_absolute_split_load(EAHi,EALo,_,_),
@@ -946,28 +1017,30 @@ riscv_absolute_high_evidence(EAHi,Kind):-
     riscv_scored_absolute_split_load(EAHi,EALo,_,_),
     riscv_absolute_low_evidence(EALo,Kind).
 
-// Kept as an address, but never in silence: a number can equal the address of a
-// symbol, too. Reported in C++ with the site and the symbol.
-.decl riscv_symbol_only_absolute(EAHi:address,EALo:address,Dest:address,Name:symbol)
-.output riscv_symbol_only_absolute
+// Kept as an address, but never in silence: a number can equal a named address,
+// too. Reported in C++ with the site and the name.
+.decl riscv_name_only_absolute(EAHi:address,EALo:address,Dest:address,Name:symbol)
+.output riscv_name_only_absolute
 
-riscv_symbol_only_absolute(EAHi,EALo,Dest,Name):-
+riscv_name_only_absolute(EAHi,EALo,Dest,Name):-
     riscv_scored_absolute_split_load(EAHi,EALo,_,Dest),
-    riscv_absolute_high_evidence(EAHi,"symbol"),
+    riscv_absolute_high_evidence(EAHi,"name"),
     !riscv_absolute_high_evidence(EAHi,"proof"),
-    riscv_symbol_names_object(Dest,Name).
+    riscv_named_address(Dest,Name).
 
 /**
 Without evidence only the code model can show a number. A compiler forms the
 data addresses of one function either with LUI (medlow) or with AUIPC (medany,
 PIC). So the value is a number if its own function forms a data address with
-AUIPC. Nothing else proves it: a program that only passes its addresses to
-calls shows no sign of an address anywhere.
+AUIPC, and nothing in the program indicates medlow code. A medlow function can
+contain an AUIPC address, too, in inline assembly. No sign of a LUI address is
+no proof on its own: a program may only pass its addresses to calls.
 
 In every other case it may be a medlow address, for example a string argument.
-That case must never be decided in silence: riscv_ambiguous_absolute refuses
-it, or keeps the address with a warning under --allow-ambiguous-data-pointers
-(checked in C++).
+If no compiled function reaches data with AUIPC, the file is medlow and the
+value is kept as an address. Otherwise riscv_ambiguous_absolute refuses it,
+or keeps the address under --allow-ambiguous-data-pointers. None of this is
+decided in silence: C++ names every site, also the numbers.
 */
 .decl riscv_unproven_absolute_high(EAHi:address)
 
@@ -982,30 +1055,45 @@ riscv_unproven_absolute_function(EAHi,Beg,End):-
     metadata_function_extent(Beg,End),
     Beg <= EAHi, EAHi < End.
 
-// GOT slots do not count: medlow code reaches thread-local offsets and weak
-// symbols through the GOT with AUIPC, too.
-.decl riscv_auipc_data_page(EAPage:address)
+.decl riscv_unproven_absolute_next_to_auipc(EAHi:address)
 
-riscv_auipc_data_page(EAPage):-
-    riscv_unproven_absolute_high(_),
-    riscv_split_load(EAPage,_,_,Data),
-    data_segment(BegData,EndData),
-    BegData <= Data, Data < EndData,
-    !riscv_got_slot_page(EAPage).
+riscv_unproven_absolute_next_to_auipc(EAHi):-
+    riscv_unproven_absolute_function(EAHi,Beg,End),
+    riscv_auipc_data_page(EAPage),
+    Beg <= EAPage, EAPage < End.
 
-.decl riscv_got_slot_page(EAPage:address)
+.decl riscv_medlow_sign()
 
-riscv_got_slot_page(EAPage):-
-    riscv_split_load(EAPage,_,_,Slot),
-    loaded_section(BegGot,EndGot,".got"),
-    BegGot <= Slot, Slot < EndGot.
+riscv_medlow_sign():-
+    riscv_scored_absolute_split_load(EAHi,EALo,_,_),
+    (
+        riscv_absolute_pointer_use(EALo)
+        ;
+        instruction_has_relocation(EAHi,_)
+        ;
+        instruction_has_relocation(EALo,_)
+    ),
+    riscv_compiled_function(Beg,End),
+    Beg <= EALo, EALo < End.
+
+riscv_medlow_sign():-
+    riscv_unproven_absolute_high(EAHi),
+    !riscv_unproven_absolute_next_to_auipc(EAHi).
 
 .decl riscv_absolute_number(EAHi:address)
 
 riscv_absolute_number(EAHi):-
-    riscv_unproven_absolute_function(EAHi,Beg,End),
-    riscv_auipc_data_page(EAPage),
-    Beg <= EAPage, EAPage < End.
+    riscv_unproven_absolute_next_to_auipc(EAHi),
+    !riscv_medlow_sign().
+
+.decl riscv_medlow_absolute(EAHi:address,EALo:address,Dest:address)
+.output riscv_medlow_absolute
+
+riscv_medlow_absolute(EAHi,EALo,Dest):-
+    riscv_scored_absolute_split_load(EAHi,EALo,_,Dest),
+    riscv_unproven_absolute_high(EAHi),
+    !riscv_absolute_number(EAHi),
+    riscv_medlow_file().
 
 .decl riscv_ambiguous_absolute(EAHi:address,EALo:address,Dest:address)
 .output riscv_ambiguous_absolute
@@ -1013,11 +1101,34 @@ riscv_absolute_number(EAHi):-
 riscv_ambiguous_absolute(EAHi,EALo,Dest):-
     riscv_scored_absolute_split_load(EAHi,EALo,_,Dest),
     riscv_unproven_absolute_high(EAHi),
-    !riscv_absolute_number(EAHi).
+    !riscv_absolute_number(EAHi),
+    !riscv_medlow_absolute(EAHi,EALo,Dest).
 
 riscv_symbolic_absolute_split_load(EAHi,EALo,IndexLo,Dest):-
     riscv_scored_absolute_split_load(EAHi,EALo,IndexLo,Dest),
     !riscv_absolute_number(EAHi).
+
+/**
+A number that equals an address: any data address, or the start of a function
+(for example a callback in a stripped program). Known numbers are left out:
+stack adjustments, multipliers, and values without the relocation that an
+address in this file would have.
+*/
+.decl riscv_numeric_absolute(EAHi:address,EALo:address,Dest:address)
+.output riscv_numeric_absolute
+
+riscv_numeric_absolute(EAHi,EALo,Dest):-
+    riscv_absolute_split_load(EAHi,EALo,IndexLo,Dest),
+    !riscv_symbolic_absolute_split_load(EAHi,EALo,_,_),
+    !elf_absolute_operand_without_relocation(EAHi,1),
+    !elf_absolute_operand_without_relocation(EALo,IndexLo),
+    !riscv_split_immediate_stack_adjustment(EAHi,EALo,_),
+    !riscv_split_immediate_scalar_scale(EAHi,EALo,_),
+    (
+        !code(Dest)
+        ;
+        metadata_function_extent(Dest,_)
+    ).
 
 /**
 An unrelocated LUI/ADDI pair can materialize a large stack-frame adjustment

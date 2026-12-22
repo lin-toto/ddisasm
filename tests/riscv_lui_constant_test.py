@@ -111,6 +111,7 @@ class RiscvLuiConstantTests(unittest.TestCase):
         return binary, value
 
     others = ()
+    MEDLOW_FILE = 'LUI constant kept as an address only because no compiled function reaches data with AUIPC'
 
     def sites(self, binary, value):
         return [(h, l) for h, l, v in self.lui_pairs(binary) if v == value]
@@ -122,13 +123,21 @@ class RiscvLuiConstantTests(unittest.TestCase):
         for high, low in self.sites(binary, value):
             self.assertNotIn(high, expressions)
             self.assertNotIn(low, expressions)
+        return log
+
+    def assert_named_as_number(self, log, high, low):
+        self.assertIn(f'LUI constant kept as a number although it equals an address: 0x{high:x} '
+                      f'with low half at 0x{low:x} ', log)
 
     def test_number_next_to_auipc_addresses(self):
-        """`limit` is inlined into main, which forms its own data addresses with AUIPC: that proves the number."""
+        """`limit` is inlined into main, which forms its own data addresses with AUIPC: a number, and named as one."""
         for strip in (False, True):
             for flags in ((), ('--allow-ambiguous-data-pointers',)):
                 with self.subTest(strip=strip, flags=flags):
-                    self.assert_number(*self.number_program('static inline', '', strip=strip), *flags)
+                    binary, value = self.number_program('static inline', '', strip=strip)
+                    log = self.assert_number(binary, value, *flags)
+                    for high, low in self.sites(binary, value):
+                        self.assert_named_as_number(log, high, low)
 
     def test_number_without_proof_is_reported(self):
         """The function shows no code model. The rest of the program does not prove anything about it."""
@@ -155,15 +164,13 @@ class RiscvLuiConstantTests(unittest.TestCase):
                     binary = self.link([self.compile('calls', source, [*MEDLOW, optimize])], strip=strip)
                     pairs = [p for p in self.lui_pairs(binary) if self.in_section(binary, '.rodata', p[2])]
                     self.assertGreaterEqual(len(pairs), 3)
-                    expressions, log = self.lift(binary)
-                    if expressions is None:
-                        self.assertIn('ambiguous LUI constant at', log)
-                    expressions, log = self.lift(binary, '--allow-ambiguous-data-pointers')
-                    self.assertIsNotNone(expressions, log)
-                    for high, low, _ in pairs:
-                        self.assertIn(high, expressions)
-                        self.assertIn(low, expressions)
-                        self.assertIn(f'ambiguous LUI constant at 0x{high:x} ', log)
+                    for flags in ((), ('--allow-ambiguous-data-pointers',)):
+                        expressions, log = self.lift(binary, *flags)
+                        self.assertIsNotNone(expressions, log)
+                        for high, low, _ in pairs:
+                            self.assertIn(high, expressions)
+                            self.assertIn(low, expressions)
+                            self.assertIn(f'{self.MEDLOW_FILE}: 0x{high:x} with low half at 0x{low:x} ', log)
 
     def test_medlow_addresses_with_symbols_or_uses(self):
         binary = self.link([self.compile('strings', STRINGS, MEDLOW)], relocations=True)
@@ -176,38 +183,112 @@ class RiscvLuiConstantTests(unittest.TestCase):
             self.assertIn(low, expressions)
 
     def test_medlow_string_argument_is_never_silent(self):
-        """No symbol, no use, no AUIPC: refused, or an address with a warning that names the site."""
+        """No symbol, no use, and no compiled AUIPC address in the file: an address, with a warning that names the site."""
         binary = self.link([self.compile('strings', STRINGS, MEDLOW)], strip=True)
+        for flags in ((), ('--allow-ambiguous-data-pointers',)):
+            expressions, log = self.lift(binary, *flags)
+            self.assertIsNotNone(expressions, log)
+            self.assertIn(self.MEDLOW_FILE, log)
+            for high, low, _ in self.lui_pairs(binary):
+                self.assertIn(high, expressions)
+                self.assertIn(low, expressions)
+
+    CALLBACK = '''
+        #include <stdlib.h>
+        #include <stdio.h>
+        static int compare(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+        static void bye(void) { puts("bye"); }
+        int main(int c, char **v) { int x[4] = {5, 3, c, 1}; %s qsort(x, 4, sizeof *x, compare); return x[0] - 1; }
+    '''
+
+    def callbacks(self, register):
+        obj = self.compile('callbacks', self.CALLBACK % register, MEDLOW)
+        symbols = self.symbols(self.link([obj]))
+        binary = self.link([obj], strip=True)
+        return binary, [p for p in self.lui_pairs(binary) if p[2] in (symbols['compare'], symbols.get('bye'))]
+
+    def test_callback_in_stripped_medlow_program(self):
+        """Without symbols the start of a function counts as an address in a medlow file, and is named."""
+        binary, callbacks = self.callbacks('')
+        self.assertEqual(len(callbacks), 1)
+        expressions, log = self.lift(binary)
+        self.assertIsNotNone(expressions, log)
+        for high, low, _ in callbacks:
+            self.assertIn(high, expressions)
+            self.assertIn(low, expressions)
+            self.assertIn(f'{self.MEDLOW_FILE}: 0x{high:x} with low half at 0x{low:x} ', log)
+
+    def test_callback_next_to_library_code_is_named(self):
+        """The C library's own `atexit` reaches data with AUIPC, so the file is not taken for medlow."""
+        binary, callbacks = self.callbacks('atexit(bye);')
+        self.assertEqual(len(callbacks), 2)
+        self.assertIsNone(self.lift(binary)[0])
+        expressions, log = self.lift(binary, '--allow-ambiguous-data-pointers')
+        self.assertIsNotNone(expressions, log)
+        for high, low, _ in callbacks:
+            if high not in expressions:
+                self.assert_named_as_number(log, high, low)
+
+    def test_medany_program_that_only_reads_globals(self):
+        """No address is formed, only words are read and written: not a medlow file."""
+        source, value = '''
+            static long g[512] = {1};
+            __attribute__((noinline)) long limit(long v) { return v > K ? K : v; }
+            int main(int c, char **v) { g[1] += c; return limit(g[1] + g[2]) != c; }
+        ''', 1 << 20
+        for _ in range(3):
+            binary = self.link([self.compile('number', source, [*MEDANY, f'-DK={value}'])])
+            value = self.symbols(binary)['g']+0x31
+        (high, low), = self.sites(binary, value)
+        expressions, log = self.lift(binary)
+        self.assertIsNone(expressions)
+        self.assertIn(f'ambiguous LUI constant at 0x{high:x} with low half at 0x{low:x} ', log)
+
+    def test_number_equal_to_a_section_boundary_is_reported(self):
+        source, value = NUMBER % ('__attribute__((noinline))', ''), 1 << 20
+        for _ in range(3):
+            binary = self.link([self.compile('number', source, [*MEDANY, f'-DK={value}'])], strip=True)
+            table = subprocess.run(['riscv64-linux-gnu-readelf', '-SW', str(binary)], check=True,
+                                   capture_output=True, text=True).stdout
+            value = int(re.search(r'\.rodata\s+\S+\s+([0-9a-f]+)', table)[1], 16)
+        (high, low), = self.sites(binary, value)
+        expressions, log = self.lift(binary)
+        self.assertIsNotNone(expressions, log)
+        self.assertRegex(log, f'only because a name is at its value: 0x{high:x} with low half at 0x{low:x} '
+                              r'\(value 0x[0-9a-f]+, (start|end) of \.')
+
+    def test_mixed_code_models(self):
+        """With medlow code in the program, AUIPC in the same function proves nothing: every open site is named."""
+        medlow = self.compile('strings', STRINGS.replace('main(', 'other(').replace('return 0;', 'return c;'), MEDLOW)
+        self.others = (medlow,)
+        binary, value = self.number_program('static inline', '')
+        self.assert_every_pair_is_an_address_or_named(binary)
+        self.assertIn(f'ambiguous LUI constant at 0x{self.sites(binary, value)[0][0]:x} ',
+                      self.lift(binary, '--allow-ambiguous-data-pointers')[1])
+
+    def test_inline_assembly_address_in_medlow_code(self):
+        """`la` in inline assembly is AUIPC in every code model."""
+        source = '''
+            #include <stdio.h>
+            int counter[2000] = {5};
+            __attribute__((noinline)) void f(int n) {
+                int *p; __asm__("lla %0, counter" : "=r"(p)); p[1] = n; puts("text printed by f"); }
+            int main(int c, char **v) { f(c); printf("%d\\n", counter[1]); return 0; }
+        '''
+        for strip in (False, True):
+            with self.subTest(strip=strip):
+                self.assert_every_pair_is_an_address_or_named(
+                    self.link([self.compile('asm', source, MEDLOW)], strip=strip))
+
+    def assert_every_pair_is_an_address_or_named(self, binary):
         expressions, log = self.lift(binary)
         self.assertIsNone(expressions)
         self.assertIn('Refusing ambiguous LUI constants', log)
         expressions, log = self.lift(binary, '--allow-ambiguous-data-pointers')
         self.assertIsNotNone(expressions, log)
-        self.assertIn('Allowing ambiguous LUI constants', log)
-        named = {int(x, 16) for x in re.findall(r'ambiguous LUI constant at 0x([0-9a-f]+)', log)}
-        self.assertTrue(named)
         for high, low, _ in self.lui_pairs(binary):
             self.assertIn(high, expressions)
             self.assertIn(low, expressions)
-
-    def test_mixed_code_models(self):
-        """The function's own code model decides: a number next to AUIPC addresses, medlow addresses elsewhere."""
-        medlow = self.compile('strings', STRINGS.replace('main(', 'other(').replace('return 0;', 'return c;'), MEDLOW)
-        self.others = (medlow,)
-        # `limit` is inlined into main, which forms its string addresses with AUIPC.
-        binary, value = self.number_program('static inline', '')
-        expressions, log = self.lift(binary, '--allow-ambiguous-data-pointers')
-        self.assertIsNotNone(expressions, log)
-        numbers = self.sites(binary, value)
-        for high, low, v in self.lui_pairs(binary):
-            check = self.assertNotIn if (high, low) in numbers else self.assertIn
-            check(high, expressions)
-            check(low, expressions)
-        self.assertNotIn(f'ambiguous LUI constant at 0x{numbers[0][0]:x} ', log)
-        # A string of the medlow object has no symbol even here, so the default refuses.
-        expressions, log = self.lift(binary)
-        self.assertIsNone(expressions)
-        self.assertIn('Refusing ambiguous LUI constants', log)
 
     def test_undecided_number_next_to_medlow_is_reported(self):
         """The number's function has no AUIPC address and the program has medlow ones: named, not decided."""
@@ -233,12 +314,12 @@ class RiscvLuiConstantTests(unittest.TestCase):
             for high, low in sites:
                 self.assertIn(high, expressions)
                 self.assertIn(low, expressions)
-                self.assertRegex(log, f'only because a symbol is at its value: 0x{high:x} with low half at 0x{low:x} '
+                self.assertRegex(log, f'only because a name is at its value: 0x{high:x} with low half at 0x{low:x} '
                                       r'\(value 0x[0-9a-f]+, symbol text\)')
 
     def test_label_inside_code_is_no_symbol_evidence(self):
         """A number that equals the address of a local label in the middle of a function stays a number."""
-        source, value = NUMBER % ('static inline', '__asm__ volatile("spot%=:");'), 1 << 20
+        source, value = NUMBER % ('static inline', '__asm__ volatile("spot%=:" ::);'), 1 << 20
         for _ in range(3):
             binary = self.link([self.compile('number', source, [*MEDANY, f'-DK={value}'])])
             value = min(v for n, v in self.symbols(binary).items() if n.startswith('spot'))
