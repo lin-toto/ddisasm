@@ -10,9 +10,8 @@ import gtirb
 CC = 'riscv64-linux-gnu-gcc'
 
 
-def source(step, bound_first):
+def source(step, bound_first, start='', values='1,2,3,4,5,6', bound='lla a7,values+48'):
     """Add up `values`, the last object of .data, plus one per round: running on into .bss would only add zeros."""
-    bound = 'lla a7,values+48'
     cursor = 'lla a5,values'
     return f'''
     .option norelax
@@ -24,6 +23,7 @@ _start:
     li a0,0
     {bound if bound_first else cursor}
     {cursor if bound_first else bound}
+    {start}
 loop:
     ld a1,0(a5)
     add a0,a0,a1
@@ -42,7 +42,7 @@ loop:
     .balign 8
     .type values,@object
 values:
-    .dword 1,2,3,4,5,6
+    .dword {values}
     .size values,.-values
     .bss
     .type flag,@object
@@ -56,19 +56,29 @@ flag:
 @unittest.skipUnless(all(shutil.which(t) for t in ('ddisasm', 'gtirb-pprinter', CC, 'qemu-riscv64')),
                      'RISC-V frontend and toolchain required')
 class RiscvSectionEndLoopTests(unittest.TestCase):
-    def check(self, step, bound_first):
+    def check(self, step, bound_first, named=False, relax=False, **options):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             flags = [CC, '-nostdlib', '-static', '-no-pie', '-Wl,--no-relax']
-            (root/'t.S').write_text(source(step, bound_first))
-            subprocess.run([*flags, str(root/'t.S'), '-o', str(root/'original')], check=True, capture_output=True)
+            (root/'t.S').write_text(source(step, bound_first, **options))
+            link = [f for f in flags if not relax or 'relax' not in f]
+            subprocess.run([*link, str(root/'t.S'), '-o', str(root/'original')], check=True, capture_output=True)
+            if relax:
+                code = subprocess.run(['riscv64-linux-gnu-objdump', '-d', str(root/'original')], check=True,
+                                      capture_output=True, text=True).stdout
+                self.assertRegex(code, r'addi\s+a7,gp,', 'the linker must have relaxed the address')
             subprocess.run(['qemu-riscv64', str(root/'original')], check=True, timeout=10)
             names = subprocess.run(['riscv64-linux-gnu-nm', str(root/'original')], check=True, capture_output=True,
                                    text=True).stdout
             address = {l.split()[2]: int(l.split()[0], 16) for l in names.splitlines()}
             self.assertEqual(address['flag'], address['values']+48, 'the sections must touch')
-            subprocess.run(['ddisasm', str(root/'original'), '--ir', str(root/'lift.gtirb'), '-j', '1'],
-                           check=True, capture_output=True)
+            lift = subprocess.run(['ddisasm', str(root/'original'), '--ir', str(root/'lift.gtirb'), '-j', '1'],
+                                  check=True, capture_output=True, text=True)
+            warning = 'section boundary taken as the start of the next section without proof'
+            if named:
+                self.assertIn(warning, lift.stdout+lift.stderr)
+                return
+            self.assertNotIn(warning, lift.stdout+lift.stderr)
             subprocess.run(['gtirb-pprinter', '--ir', str(root/'lift.gtirb'), '--asm', str(root/'out.S'),
                             '--policy', 'complete', '--shared', 'no'], check=True, capture_output=True)
             # Move the sections apart: a bound tied to .bss would now lie behind the end of .data.
@@ -84,6 +94,25 @@ class RiscvSectionEndLoopTests(unittest.TestCase):
             for bound_first in (False, True):
                 with self.subTest(step=step, bound_first=bound_first):
                     self.check(step, bound_first)
+
+    def test_every_start_in_the_section(self):
+        """Two starts, one per path. Both lie in the section, so the bound is its end."""
+        self.check('addi a5,a5,8', False, start='bnez a0,loop\n lla a5,values')
+
+    def test_variable_step(self):
+        """The step comes from memory: no proof."""
+        self.check('ld a4,0(sp)\n li a4,8\n add a5,a5,a4', False, named=True)
+
+    def test_end_formed_from_the_global_pointer(self):
+        """This form is not corrected, but it is named."""
+        self.check('addi a5,a5,8', False, bound='lla gp,__global_pointer$\n .option push\n .option relax\n'
+                                                ' lla a7,values+48\n .option pop', relax=True, named=True)
+
+    def test_one_unknown_start(self):
+        """On one path the pointer comes from memory or from the caller: no proof, and never in silence."""
+        for start in ('beqz a0,loop\n ld a5,0(sp)', 'beqz a0,loop\n mv a5,a3', 'beqz a0,loop\n lla a5,flag'):
+            with self.subTest(start=start):
+                self.check('addi a5,a5,8', False, named=True, start=start)
 
 
 if __name__ == '__main__':

@@ -1543,36 +1543,145 @@ riscv_materialized_address_def(EALo,Reg,Dest):-
     op_regdirect_contains_reg(Op,Reg).
 
 /**
-A pointer into the section that ends at SectionEnd: as first formed, copied, or
-moved by constants. A loop compares the advanced pointer with the end.
+A register use that some path reaches without a definition: the value comes
+from the caller. Followed back only for the uses in riscv_checked_use.
 */
-.decl riscv_section_cursor(EA:address,Reg:register,SectionBeg:address,SectionEnd:address)
+.decl riscv_checked_use(EA:address,Reg:register)
 
-riscv_section_cursor(EA,Reg,Beg,End):-
-    riscv_address_materialization_pair(_,_,End),
-    loaded_section(Beg,End,_),
-    riscv_materialized_address_def(EA,Reg,Start),
-    Start >= Beg, Start < End.
+.decl riscv_undefined_use_at(EA:address,Reg:register,Block:address)
 
-riscv_section_cursor(EANext,Next,Beg,End):-
-    riscv_section_cursor(EA,Reg,Beg,End),
-    reg_def_use.def_used(EA,Reg,EANext,_),
+riscv_undefined_use_at(EA,Reg,Block):-
+    riscv_checked_use(EA,Reg),
+    code_in_block(EA,Block),
+    !reg_def_use.block_last_def(EA,_,Reg).
+
+riscv_undefined_use_at(EA,Reg,Previous):-
+    riscv_undefined_use_at(EA,Reg,Block),
+    block_next(Previous,_,Block),
+    !reg_def_use.defined_in_block(Previous,Reg).
+
+.decl riscv_undefined_use(EA:address,Reg:register)
+
+riscv_undefined_use(EA,Reg):-
+    riscv_undefined_use_at(EA,Reg,Block),
     (
-        arch.reg_arithmetic_operation(EANext,Next,Reg,1,_)
+        !block_next(_,_,Block)
         ;
-        arch.move_reg_reg(EANext,Next,Reg)
+        function_inference.function_entry_initial(Block)
     ).
 
-riscv_split_load_section_end(EAHi,EALo,Dest):-
-    riscv_address_materialization_pair(EAHi,EALo,Dest),
-    loaded_section(Beg,Dest,_),
-    reg_def_use.def_used(EALo,EndReg,EASub,_),
+/**
+An address can be the end of one section and the start of the next. The pointer
+that it is compared with tells which one is meant.
+*/
+.decl riscv_boundary_comparison(EAHi:address,EALo:address,Dest:address,EACompare:address,Pointer:register)
+
+riscv_boundary_comparison(EAHi,EALo,Dest,EACompare,Pointer):-
     (
-        arch.reg_reg_arithmetic_operation(EASub,_,EndReg,StartReg,-1,0);
-        cmp_reg_to_reg(EASub,EndReg,StartReg)
+        riscv_address_materialization_pair(EAHi,EALo,Dest)
+        ;
+        // Formed from the global pointer, in one instruction. That form always
+        // gets the start of the next section, so it is only reported.
+        riscv_gp_reference(EALo,_,Dest), EAHi = EALo,
+        !arch.memory_access(_,EALo,_,_,_,_,_,_,_)
+        ;
+        // Loaded from its GOT slot: only reported, too.
+        riscv_split_load(EAHi,EALo,_,Slot),
+        riscv_local_got_reference(Slot,Dest)
     ),
-    reg_def_use.def_used(EAStart,StartReg,EASub,_),
-    riscv_section_cursor(EAStart,StartReg,Beg,Dest).
+    loaded_section(_,Dest,_),
+    reg_def_use.def_used(EALo,EndReg,EACompare,_),
+    (
+        arch.reg_reg_arithmetic_operation(EACompare,_,EndReg,Pointer,-1,0);
+        cmp_reg_to_reg(EACompare,EndReg,Pointer)
+    ),
+    EndReg != Pointer.
+
+/**
+The uses of the compared pointer, followed back through copies and constant
+steps to where it was formed. A loop compares the advanced pointer.
+*/
+.decl riscv_cursor_use(EACompare:address,Pointer:register,EA:address,Reg:register)
+
+.decl riscv_cursor_def(EACompare:address,Pointer:register,EA:address,Reg:register)
+
+.decl riscv_cursor_step(EA:address,Reg:register,Source:register)
+
+riscv_cursor_use(EACompare,Pointer,EACompare,Pointer):-
+    riscv_boundary_comparison(_,_,_,EACompare,Pointer).
+
+riscv_cursor_def(EACompare,Pointer,EA,Reg):-
+    riscv_cursor_use(EACompare,Pointer,EAUse,Reg),
+    reg_def_use.def_used(EA,Reg,EAUse,_).
+
+riscv_cursor_step(EA,Reg,Source):-
+    riscv_cursor_def(_,_,EA,Reg),
+    !riscv_materialized_address_def(EA,Reg,_),
+    !arch.narrow_operation(EA),
+    (
+        arch.reg_arithmetic_operation(EA,Reg,Source,1,_)
+        ;
+        arch.move_reg_reg(EA,Reg,Source)
+    ).
+
+riscv_cursor_use(EACompare,Pointer,EA,Source):-
+    riscv_cursor_def(EACompare,Pointer,EA,Reg),
+    riscv_cursor_step(EA,Reg,Source).
+
+/**
+The pointer is not known on every path: another operation forms it, or it is
+live at the start of the function.
+*/
+.decl riscv_unknown_cursor(EACompare:address,Pointer:register)
+
+riscv_unknown_cursor(EACompare,Pointer):-
+    riscv_cursor_def(EACompare,Pointer,EA,Reg),
+    !riscv_materialized_address_def(EA,Reg,_),
+    !riscv_cursor_step(EA,Reg,_).
+
+riscv_checked_use(EA,Reg):-
+    riscv_cursor_use(_,_,EA,Reg).
+
+riscv_unknown_cursor(EACompare,Pointer):-
+    riscv_cursor_use(EACompare,Pointer,EA,Reg),
+    riscv_undefined_use(EA,Reg).
+
+// The pointer was formed inside or outside this section on some path.
+.decl riscv_cursor_origin(EACompare:address,Pointer:register,Beg:address,End:address,Inside:unsigned)
+
+riscv_cursor_origin(EACompare,Pointer,Beg,End,Inside):-
+    riscv_boundary_comparison(_,_,Dest,EACompare,Pointer),
+    loaded_section(Beg,End,_), (End = Dest; Beg = Dest), Beg < End,
+    riscv_cursor_def(EACompare,Pointer,EA,Reg),
+    riscv_materialized_address_def(EA,Reg,Start),
+    (
+        Start >= Beg, Start < End, Inside = 1
+        ;
+        (Start < Beg; Start >= End), Inside = 0
+    ).
+
+.decl riscv_cursor_section(EACompare:address,Pointer:register,Beg:address,End:address)
+
+riscv_cursor_section(EACompare,Pointer,Beg,End):-
+    riscv_cursor_origin(EACompare,Pointer,Beg,End,1),
+    !riscv_cursor_origin(EACompare,Pointer,Beg,End,0),
+    !riscv_unknown_cursor(EACompare,Pointer).
+
+riscv_split_load_section_end(EAHi,EALo,Dest):-
+    riscv_boundary_comparison(EAHi,EALo,Dest,EACompare,Pointer),
+    riscv_address_materialization_pair(EAHi,EALo,_),
+    riscv_cursor_section(EACompare,Pointer,_,Dest).
+
+// Otherwise the address stays the start of the next section, and the site is
+// named in a warning (in C++).
+.decl riscv_unproven_boundary(EAHi:address,EALo:address,Dest:address,EACompare:address)
+.output riscv_unproven_boundary
+
+riscv_unproven_boundary(EAHi,EALo,Dest,EACompare):-
+    riscv_boundary_comparison(EAHi,EALo,Dest,EACompare,Pointer),
+    loaded_section(Dest,_,_),
+    !riscv_split_load_section_end(EAHi,EALo,Dest),
+    !riscv_cursor_section(EACompare,Pointer,Dest,_).
 
 boundary_sym_expr(EALo,Dest,"split-load section end"):-
     riscv_split_load_section_end(_,EALo,Dest).

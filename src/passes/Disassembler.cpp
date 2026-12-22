@@ -2203,6 +2203,24 @@ void checkRiscvAmbiguousAbsolutes(AnalysisPassResult &Result, souffle::SoufflePr
            false);
     Report("riscv_numeric_absolute", "LUI constant kept as a number although it equals an address",
            false);
+    std::map<std::tuple<uint64_t, uint64_t, uint64_t>, uint64_t> Boundaries;
+    for(auto &Output : *Program.getRelation("riscv_unproven_boundary"))
+    {
+        uint64_t High, Low, Value, Compare;
+        Output >> High >> Low >> Value >> Compare;
+        auto [It, New] = Boundaries.try_emplace({High, Low, Value}, Compare);
+        if(!New)
+            It->second = std::min(It->second, Compare);
+    }
+    for(auto [Site, Compare] : Boundaries)
+    {
+        auto [High, Low, Value] = Site;
+        std::stringstream Warning;
+        Warning << "section boundary taken as the start of the next section without proof: 0x"
+                << std::hex << High << " with low half at 0x" << Low << " (value 0x" << Value
+                << ", compared at 0x" << Compare << ").";
+        Result.Warnings.push_back(Warning.str());
+    }
     auto *Ambiguous = Program.getRelation("riscv_ambiguous_absolute");
     if(Ambiguous->size() == 0)
         return;
