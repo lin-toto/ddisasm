@@ -208,7 +208,7 @@ simple_data_access_pattern(Address,Op_index,Size,EA):-
     code(EA),
     (
         pc_relative_operand(EA,Op_index,Address);
-        split_load_operand(EA,Op_index,Address)
+        split_load_access(EA,Op_index,Address)
     ),
     instruction_memory_access_size(EA,Op_index,Size),
     data_segment(Beg,End),

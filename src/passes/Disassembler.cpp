@@ -2705,6 +2705,28 @@ void checkRiscvPageCopies(AnalysisPassResult &Result, gtirb::Module &Module,
     }
 }
 
+void checkAmbiguousPageUses(AnalysisPassResult &Result, souffle::SouffleProgram &Program,
+                            bool AllowAmbiguousDataPointers)
+{
+    auto *Uses = Program.getRelation("ambiguous_page_use");
+    if(!Uses || Uses->size() == 0)
+        return;
+    std::stringstream Message;
+    Message << (AllowAmbiguousDataPointers ? "Allowing" : "Refusing")
+            << " ambiguous AArch64 page offsets without relocation evidence. Both an ADRP page "
+               "and another value reach the base register:\n";
+    for(auto &Output : *Uses)
+    {
+        uint64_t EA, Page;
+        Output >> EA >> Page;
+        Message << "\t0x" << std::hex << EA << " (page 0x" << Page << ")\n";
+    }
+    Message << "Link with --emit-relocs, or use --allow-ambiguous-data-pointers to treat them as "
+               "page offsets at the risk of changing the program.";
+    auto &Messages = AllowAmbiguousDataPointers ? Result.Warnings : Result.Errors;
+    Messages.push_back(Message.str());
+}
+
 // Validate the constructed IR as well as the Datalog export. This remains
 // fatal under --ignore-errors: an override must never leave numeric operands.
 void checkRiscvOutsideGuesses(AnalysisPassResult &Result, gtirb::Module &Module,

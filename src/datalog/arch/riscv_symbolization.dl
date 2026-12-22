@@ -1587,6 +1587,9 @@ riscv_gp_reference(EA,Index,Dest):-
         Dest <= End
     ).
 
+split_load_access(EA,Index,Dest):-
+    split_load_operand(EA,Index,Dest).
+
 split_load_operand(EAHi,1,Dest):-
     riscv_split_load(EAHi,_,_,Dest).
 

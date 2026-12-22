@@ -151,8 +151,8 @@ int main(int argc, char **argv)
         "input-file", po::value<std::string>(), "file to disasemble")(
         "ignore-errors", "Return success even if there are disassembly errors.")(
         "allow-ambiguous-data-pointers",
-        "Allow legacy guesses for ELF data words without pointer relocation evidence; "
-        "warn about affected objects. Prefer PIE or a link with --emit-relocs.")(
+        "Allow legacy guesses for ELF data words and AArch64 page offsets without relocation "
+        "evidence; warn about affected objects. Prefer PIE or a link with --emit-relocs.")(
         "riscv-tables-ignore-stray-symbols",
         "Do not end a RISC-V relative jump table at a mapping symbol ($d, $x) or at a symbol whose "
         "value lies outside its own section.")(

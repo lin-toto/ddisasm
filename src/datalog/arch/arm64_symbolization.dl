@@ -212,10 +212,82 @@ Instead, this is for the symbolization step.
 */
 .decl split_load_for_symbolization(ea:address, nextea:address, dest:address, type:symbol)
 
-// Direct split load
-split_load_for_symbolization(EA,UsedEA,as(as(Base,number)+Offset,address),Type):-
+split_load_for_symbolization(EA,UsedEA,Dest,Type):-
+    split_load_candidate(EA,UsedEA,Dest,Type),
+    !numeric_page_use(UsedEA).
+
+/**
+A page reaches the low-part operand of a split load, possibly along with other
+definitions. Value analysis uses this relation because def_used depends on it.
+*/
+.decl split_load_candidate(ea:address, nextea:address, dest:address, type:symbol)
+
+split_load_candidate(EA,UsedEA,as(as(Base,number)+Offset,address),Type):-
     adrp_used(EA,Reg,UsedEA,Base),
     split_load_tail(UsedEA,Offset,Reg,Type).
+
+split_load_access(EA,1,Dest):-
+    split_load_candidate(_,EA,Dest,"LDR/STR").
+
+/**
+'Reg' holds 'Page' when it is read at 'EA', and a different value also reaches
+that read, directly or through a register copy or stack slot.
+*/
+.decl mixed_page_read(EA:address,Reg:register,Page:address)
+
+mixed_page_read(EA,Reg,Page):-
+    adrp_used(_,Reg,EA,Page),
+    reg_def_use.def_used(EA_other,Reg,EA,_),
+    (
+        !adrp_page_value_flow(_,EA_other,Reg,Page)
+        ;
+        mixed_page_def(EA_other,Reg,Page)
+    ).
+
+.decl mixed_page_def(EA:address,Reg:register,Page:address)
+
+mixed_page_def(MoveEA,DstReg,Page):-
+    mixed_page_read(MoveEA,SrcReg,Page),
+    arch.move_reg_reg(MoveEA,DstReg,SrcReg).
+
+mixed_page_def(LoadEA,DstReg,Page):-
+    adrp_page_value_flow(_,LoadEA,DstReg,Page),
+    arch.load(LoadEA,_,_,DstReg,LoadBase,"NONE",_,LoadOffset),
+    stack_def_use.def_used(
+        StoreEA,[StoreBase,StoreOffset],
+        LoadEA,[LoadBase,LoadOffset],_),
+    arch.store(StoreEA,_,_,SrcReg,StoreBase,"NONE",_,StoreOffset),
+    (
+        !adrp_used(_,SrcReg,StoreEA,Page)
+        ;
+        mixed_page_read(StoreEA,SrcReg,Page)
+    ).
+
+// The single immediate of a low part cannot serve both values, so one of them
+// arrives along a path the program never takes. def_used cannot tell which.
+.decl mixed_page_use(EA:address,Page:address)
+
+mixed_page_use(EA,Page):-
+    mixed_page_read(EA,Reg,Page),
+    split_load_tail(EA,_,Reg,_),
+    !relocation(EA,_,_,_,_,_,_).
+
+// The section's relocations were retained and there is none here.
+.decl numeric_page_use(EA:address)
+
+numeric_page_use(EA):-
+    mixed_page_use(EA,_),
+    elf_static_relocation_section(Name),
+    loaded_section(Beg,End,Name),
+    EA >= Beg, EA < End.
+
+// Nothing decides between the definitions: refused by the C++ builder.
+.decl ambiguous_page_use(EA:address,Page:address)
+.output ambiguous_page_use
+
+ambiguous_page_use(EA,Page):-
+    mixed_page_use(EA,Page),
+    !numeric_page_use(EA).
 
 // ADR encodes the exact byte address in its immediate.  Keep that exact base
 // when the value is subsequently used with an offset.  Rebasing the ADR to
@@ -444,7 +516,7 @@ symbolic_expr_from_relocation(EA,4,"",0,Dest):-
     Dest = as(as(SymAddr,number)+Addend,address).
 
 value_reg(EA,Reg,EA,"NONE",0,Val,1):-
-    split_load_for_symbolization(_,EA,RefAddr,_),
+    split_load_candidate(_,EA,RefAddr,_),
     arch.load(EA,OpIndex,_,Reg,_,_,_,_),
     track_register(Reg),
     instruction_get_op(EA,OpIndex,Op1),

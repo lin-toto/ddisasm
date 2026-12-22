@@ -39,6 +39,8 @@ PlainDataWords checkAmbiguousDataPointers(AnalysisPassResult &Result,
                                          bool AllowAmbiguousDataPointers);
 void checkRiscvPageCopies(AnalysisPassResult &Result, gtirb::Module &Module,
                           souffle::SouffleProgram &Program);
+void checkAmbiguousPageUses(AnalysisPassResult &Result, souffle::SouffleProgram &Program,
+                            bool AllowAmbiguousDataPointers);
 void checkRiscvOutsideGuesses(AnalysisPassResult &Result, gtirb::Module &Module,
                             souffle::SouffleProgram &Program);
 void checkRiscvAmbiguousAbsolutes(AnalysisPassResult &Result, souffle::SouffleProgram &Program,

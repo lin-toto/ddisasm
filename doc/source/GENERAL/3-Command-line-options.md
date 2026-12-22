@@ -56,6 +56,9 @@ Ddisasm accepts the following options:
     destructor arrays and the tables of the ELF format itself (dynamic, relocations, unwind data, PLT and GOT) never
     need this option.
 
+    On AArch64 the option also accepts a low part whose base register receives both an ADRP page and another value, if no
+    relocation says which one is meant, with the warning `Allowing ambiguous AArch64 page offsets`.
+
     On 64-bit RISC-V the option also accepts two kinds of AUIPC pairs that DDisasm cannot prove, each with a warning:
 
     - `Allowing unproved RISC-V legacy relocation`: the upper half of the address is also used in another way, for example

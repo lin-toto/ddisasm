@@ -524,6 +524,14 @@ pc_relative_operand(EA,Index,Dest):-
 split_load_operand(0,0,0):- false.
 
 /**
+Data addresses for value analysis from the memory operands of split loads. An
+architecture may drop some of them from split_load_operand afterwards.
+*/
+.decl split_load_access(src:address,index:operand_index,dest:address)
+
+split_load_access(0,0,0):- false.
+
+/**
 Architecture-specific symbolic operands that provide their own symbolic_expr
 rules instead of using the generic target-address rule.
 */
