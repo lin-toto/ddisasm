@@ -17,7 +17,7 @@ FLAGS = [CC, '-nostdlib', '-static', '-no-pie', '-Wl,--no-relax', '-Wl,--build-i
 class RiscvRelativeDataTableTests(unittest.TestCase):
     ENTRIES = 5
 
-    def source(self, guard, symbol, spill=False, target='.data.rel.ro', reference_inside=False):
+    def source(self, guard, symbol, spill=False, target='.data.rel.ro', reference_inside=False, behind=0x7fffffff):
         """`pick` returns the pointer stored as a distance in `table`; the program adds up what the pointers point to."""
         n = self.ENTRIES
         targets = '\n'.join(f'value{i}: .dword {3**i}' for i in range(n))
@@ -75,7 +75,7 @@ class RiscvRelativeDataTableTests(unittest.TestCase):
             {index}
             {'.size table,.-table' if symbol else ''}
         after:
-            .word 0x7fffffff, 11, 12, 13
+            .word {behind:#x}, 11, 12, 13
             .section {target},"{'a' if target == '.rodata' else 'aw'}",@progbits
             .balign 8
             {targets}
@@ -136,7 +136,7 @@ class RiscvRelativeDataTableTests(unittest.TestCase):
         self.assertIsNone(entries)
         self.assertRegex(log, f'relative data table at 0x{self.address["table"]:x} read at 0x[0-9a-f]+: .*end not proven')
         entries, log = self.lift(binary, '--allow-ambiguous-data-pointers')
-        self.assertEqual(entries[:self.ENTRIES], [True]*self.ENTRIES, log)
+        self.assertEqual(entries, self.complete, log)
         self.assertRegex(log, f'relative data table at 0x{self.address["table"]:x} read at 0x[0-9a-f]+: .*end not proven')
         self.check_rebuilt()
 
@@ -150,6 +150,10 @@ class RiscvRelativeDataTableTests(unittest.TestCase):
 
     def test_unknown_end_is_never_silent(self):
         self.assert_unproven(guard=None, symbol=False, strip=True)
+
+    def test_word_behind_a_guessed_table_is_left_alone(self):
+        """A small number behind the table decodes into the table's own section. It is not an entry."""
+        self.assert_unproven(guard=None, symbol=False, strip=True, behind=12)
 
     def test_bound_beyond_the_table_is_no_proof(self):
         """An index range of 256 reaches past the table: the word behind it does not decode as an entry."""

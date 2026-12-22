@@ -2623,11 +2623,13 @@ symbol_minus_symbol_candidate(EA,4,TableStart,Dest,1,0):-
     riscv_relative_data_table_crosses(TableStart,Crossing), Crossing <= Last,
     riscv_relative_data_table_word(TableStart,EA,Dest), EA <= Last.
 
-// Without proof of the end the lift is refused. The override guesses all words
-// that decode, and names the table in a warning (checked in C++).
+// Without proof of the end the lift is refused. The override guesses the words
+// that point into another section, and names the table in a warning (checked in
+// C++). A word behind the table that happens to decode into its own section
+// stays as it is: it would not need relocation as an entry, either.
 symbol_minus_symbol_candidate(EA,4,TableStart,Dest,1,0):-
     option("allow-ambiguous-data-pointers"),
-    riscv_unproven_relative_data_table(TableStart,_,_),
+    riscv_unproven_relative_data_table(TableStart,_,EA),
     riscv_relative_data_table_word(TableStart,EA,Dest).
 
 /**
