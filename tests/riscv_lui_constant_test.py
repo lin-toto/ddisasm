@@ -1,0 +1,204 @@
+"""A LUI constant that equals an address: a number stays a number, an address stays an address, and an undecided case is never silent."""
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import gtirb
+
+CC = 'riscv64-linux-gnu-gcc'
+MEDLOW = ['-fno-pie', '-mcmodel=medlow']
+MEDANY = ['-fno-pie', '-mcmodel=medany']
+
+NUMBER = '''
+#include <stdio.h>
+#include <stdlib.h>
+static const char text[256] = "read-only data that the number falls into";
+%s long limit(long v) { %s return v > K ? K : v; }
+int main(int c, char **v) {
+    printf("%%ld %%c\\n", limit(c > 1 ? atol(v[1]) : 1L << 40), text[c]);
+    return 0;
+}
+'''
+STRINGS = '''
+#include <stdio.h>
+static const int tab[8] = {3, 1, 4, 1, 5, 9, 2, 6};
+static long g[64];
+__attribute__((noinline)) long f(long i) { return tab[i & 7] + g[i & 63]; }
+__attribute__((noinline)) void h(const char *s) { puts(s); }
+int main(int c, char **v) {
+    g[c] = c;
+    h("only passed to a call");
+    printf("%ld\\n", f(c));
+    return 0;
+}
+'''
+
+
+@unittest.skipUnless(all(shutil.which(t) for t in ('ddisasm', CC, 'qemu-riscv64')),
+                     'RISC-V frontend and toolchain required')
+class RiscvLuiConstantTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+
+    def compile(self, name, source, flags):
+        path = self.root/(name+'.c')
+        path.write_text(source)
+        subprocess.run([CC, '-O2', *flags, '-c', str(path), '-o', str(self.root/(name+'.o'))],
+                       check=True, capture_output=True)
+        return self.root/(name+'.o')
+
+    def link(self, objects, strip=False, relocations=False):
+        out = self.root/'program'
+        subprocess.run([CC, '-no-pie', '-Wl,--no-relax', *(['-Wl,--emit-relocs'] if relocations else []),
+                        *map(str, objects), '-o', str(out)], check=True, capture_output=True)
+        if strip:
+            subprocess.run(['riscv64-linux-gnu-strip', str(out)], check=True)
+        return out
+
+    def symbols(self, binary):
+        table = subprocess.run(['riscv64-linux-gnu-nm', str(binary)], check=True,
+                               capture_output=True, text=True).stdout
+        return {l.split()[2]: int(l.split()[0], 16) for l in table.splitlines() if len(l.split()) == 3}
+
+    def lui_pairs(self, binary):
+        """(address of the LUI, address of the ADDI, value) for every pair that forms an address of the image, from objdump"""
+        text = subprocess.run(['riscv64-linux-gnu-objdump', '-d', '--no-show-raw-insn', '-M', 'no-aliases',
+                               str(binary)], check=True, capture_output=True, text=True).stdout
+        pairs, high = [], {}
+        for line in text.splitlines():
+            if line.endswith('>:'):
+                high = {}
+            m = re.match(r'\s+([0-9a-f]+):\s+(?:c\.)?(\w+)\s+(\w+),(\S+)', line)
+            if m and m[2] == 'lui':
+                high[m[3]] = (int(m[1], 16), int(m[4], 0) << 12)
+            elif m and m[2] == 'addi' and m[4].split(',')[0] in high and ',' in m[4]:
+                at, base = high[m[4].split(',')[0]]
+                pairs.append((at, int(m[1], 16), base+int(m[4].split(',')[1].split()[0], 0)))
+        return [p for p in pairs if p[2] >= 0x10000]
+
+    def lift(self, binary, *flags):
+        out = self.root/'lift.gtirb'
+        run = subprocess.run(['ddisasm', str(binary), '--ir', str(out), '-j', '1', *flags],
+                             capture_output=True, text=True)
+        text = run.stdout+run.stderr
+        if run.returncode:
+            return None, text
+        module = gtirb.IR.load_protobuf(out).modules[0]
+        return {i.address+o: e for i in module.byte_intervals for o, e in i.symbolic_expressions.items()}, text
+
+    def number_program(self, inline, use, extra=(), strip=False):
+        """a program whose constant K lies inside its own read-only data, 0x31 bytes into `text`"""
+        source, value = NUMBER % (inline, use), 1 << 20
+        for _ in range(3):
+            obj = self.compile('number', source, [*extra[1:], f'-DK={value}'] if extra else [*MEDANY, f'-DK={value}'])
+            binary = self.link([obj, *self.others])
+            value = self.symbols(binary)['text']+0x31
+        self.assertIn(value, [v for _, _, v in self.lui_pairs(binary)])
+        if strip:
+            subprocess.run(['riscv64-linux-gnu-strip', str(binary)], check=True)
+        return binary, value
+
+    others = ()
+
+    def sites(self, binary, value):
+        return [(h, l) for h, l, v in self.lui_pairs(binary) if v == value]
+
+    def assert_number(self, binary, value, *flags):
+        expressions, log = self.lift(binary, *flags)
+        self.assertIsNotNone(expressions, log)
+        self.assertNotIn('ambiguous LUI', log)
+        for high, low in self.sites(binary, value):
+            self.assertNotIn(high, expressions)
+            self.assertNotIn(low, expressions)
+
+    def test_number_in_auipc_program(self):
+        for strip in (False, True):
+            with self.subTest(strip=strip):
+                self.assert_number(*self.number_program('__attribute__((noinline))', '', strip=strip))
+
+    def test_medlow_addresses_with_symbols_or_uses(self):
+        binary = self.link([self.compile('strings', STRINGS, MEDLOW)], relocations=True)
+        expressions, log = self.lift(binary)
+        self.assertIsNotNone(expressions, log)
+        pairs = self.lui_pairs(binary)
+        self.assertGreaterEqual(len(pairs), 5)
+        for high, low, _ in pairs:
+            self.assertIn(high, expressions)
+            self.assertIn(low, expressions)
+
+    def test_medlow_string_argument_is_never_silent(self):
+        """No symbol, no use, no AUIPC: refused, or an address with a warning that names the site."""
+        binary = self.link([self.compile('strings', STRINGS, MEDLOW)], strip=True)
+        expressions, log = self.lift(binary)
+        self.assertIsNone(expressions)
+        self.assertIn('Refusing ambiguous LUI constants', log)
+        expressions, log = self.lift(binary, '--allow-ambiguous-data-pointers')
+        self.assertIsNotNone(expressions, log)
+        self.assertIn('Allowing ambiguous LUI constants', log)
+        named = {int(x, 16) for x in re.findall(r'ambiguous LUI constant at 0x([0-9a-f]+)', log)}
+        self.assertTrue(named)
+        for high, low, _ in self.lui_pairs(binary):
+            self.assertIn(high, expressions)
+            self.assertIn(low, expressions)
+
+    def test_mixed_code_models(self):
+        """The function's own code model decides: a number next to AUIPC addresses, medlow addresses elsewhere."""
+        medlow = self.compile('strings', STRINGS.replace('main(', 'other(').replace('return 0;', 'return c;'), MEDLOW)
+        self.others = (medlow,)
+        # `limit` is inlined into main, which forms its string addresses with AUIPC.
+        binary, value = self.number_program('static inline', '')
+        expressions, log = self.lift(binary, '--allow-ambiguous-data-pointers')
+        self.assertIsNotNone(expressions, log)
+        numbers = self.sites(binary, value)
+        for high, low, v in self.lui_pairs(binary):
+            check = self.assertNotIn if (high, low) in numbers else self.assertIn
+            check(high, expressions)
+            check(low, expressions)
+        self.assertNotIn(f'ambiguous LUI constant at 0x{numbers[0][0]:x} ', log)
+        # A string of the medlow object has no symbol even here, so the default refuses.
+        expressions, log = self.lift(binary)
+        self.assertIsNone(expressions)
+        self.assertIn('Refusing ambiguous LUI constants', log)
+
+    def test_undecided_number_next_to_medlow_is_reported(self):
+        """The number's function has no AUIPC address and the program has medlow ones: named, not decided."""
+        medlow = self.compile('strings', STRINGS.replace('main(', 'other(').replace('return 0;', 'return c;'), MEDLOW)
+        self.others = (medlow,)
+        binary, value = self.number_program('__attribute__((noinline))', '')
+        high, _ = self.sites(binary, value)[0]
+        expressions, log = self.lift(binary)
+        self.assertIsNone(expressions)
+        self.assertIn(f'ambiguous LUI constant at 0x{high:x} ', log)
+
+    def test_number_equal_to_a_symbol_is_reported(self):
+        """A symbol at the target is weak evidence: the address is kept, and the warning names site and symbol."""
+        source, value = NUMBER % ('__attribute__((noinline))', ''), 1 << 20
+        for _ in range(3):
+            binary = self.link([self.compile('number', source, [*MEDANY, f'-DK={value}'])])
+            value = self.symbols(binary)['text']
+        sites = self.sites(binary, value)
+        self.assertTrue(sites)
+        for flags in ((), ('--allow-ambiguous-data-pointers',)):
+            expressions, log = self.lift(binary, *flags)
+            self.assertIsNotNone(expressions, log)
+            for high, low in sites:
+                self.assertIn(high, expressions)
+                self.assertIn(low, expressions)
+                self.assertRegex(log, f'only because a symbol is at its value: 0x{high:x} with low half at 0x{low:x} '
+                                      r'\(value 0x[0-9a-f]+, symbol text\)')
+
+    def test_startup_code_is_not_reported(self):
+        for strip in (False, True):
+            binary = self.link([self.compile('plain', 'int main(void){return 0;}', MEDANY)], strip=strip)
+            expressions, log = self.lift(binary)
+            self.assertIsNotNone(expressions, log)
+            self.assertNotIn('LUI constant', log)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

@@ -2165,6 +2165,57 @@ PlainDataWords checkAmbiguousDataPointers(AnalysisPassResult &Result,
     return PlainWords;
 }
 
+// A LUI constant that equals an address of the program, with nothing that shows
+// which of the two it is. Never decided in silence: refused, or kept as an
+// address with a warning that names every site.
+void checkRiscvAmbiguousAbsolutes(AnalysisPassResult &Result, souffle::SouffleProgram &Program,
+                                  bool AllowAmbiguousDataPointers)
+{
+    if(auto *SymbolOnly = Program.getRelation("riscv_symbol_only_absolute"))
+    {
+        std::map<std::tuple<uint64_t, uint64_t, uint64_t>, std::string> Named;
+        for(auto &Output : *SymbolOnly)
+        {
+            uint64_t High, Low, Value;
+            std::string Name;
+            Output >> High >> Low >> Value >> Name;
+            auto [It, New] = Named.try_emplace({High, Low, Value}, Name);
+            if(!New && Name < It->second)
+                It->second = Name;
+        }
+        for(const auto &[Site, Name] : Named)
+        {
+            auto [High, Low, Value] = Site;
+            std::stringstream Warning;
+            Warning << "LUI constant kept as an address only because a symbol is at its value: "
+                    << "0x" << std::hex << High << " with low half at 0x" << Low << " (value 0x"
+                    << Value << ", symbol " << Name << ").";
+            Result.Warnings.push_back(Warning.str());
+        }
+    }
+    auto *Ambiguous = Program.getRelation("riscv_ambiguous_absolute");
+    if(!Ambiguous || Ambiguous->size() == 0)
+        return;
+    std::set<std::tuple<uint64_t, uint64_t, uint64_t>> Sites;
+    for(auto &Output : *Ambiguous)
+    {
+        uint64_t High, Low, Value;
+        Output >> High >> Low >> Value;
+        Sites.emplace(High, Low, Value);
+    }
+    std::stringstream Message;
+    Message << (AllowAmbiguousDataPointers ? "Allowing" : "Refusing")
+            << " ambiguous LUI constants without address evidence. "
+            << "These values may be numbers; relayout would change them.\n";
+    for(auto [High, Low, Value] : Sites)
+        Message << "\tambiguous LUI constant at 0x" << std::hex << High << " with low half at 0x"
+                << Low << " (value 0x" << Value << ")\n";
+    Message << "Link with --emit-relocs and retain the static relocation tables, or build with "
+               "-mcmodel=medany. --allow-ambiguous-data-pointers keeps them as addresses.";
+    auto &Messages = AllowAmbiguousDataPointers ? Result.Warnings : Result.Errors;
+    Messages.push_back(Message.str());
+}
+
 // A spilled-AUIPC pair that remains numeric cannot survive relayout. This is
 // fatal (and is not waived by --ignore-errors or by the ambiguous-data-pointer
 // override) so the numeric fallback can never pass silently again.

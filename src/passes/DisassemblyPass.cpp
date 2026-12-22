@@ -97,6 +97,7 @@ void DisassemblyPass::transformImpl(AnalysisPassResult& Result, gtirb::Context& 
     checkRiscvSpilledAuipcEscapes(Result, *Program);
     if(!Result.Errors.empty())
         return;
+    checkRiscvAmbiguousAbsolutes(Result, *Program, AllowAmbiguousDataPointers);
     auto PlainWords = checkAmbiguousDataPointers(Result, *Program, AllowAmbiguousDataPointers);
     if(!Result.Errors.empty())
         return;
