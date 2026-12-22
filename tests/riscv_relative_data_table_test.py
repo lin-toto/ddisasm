@@ -17,7 +17,8 @@ FLAGS = [CC, '-nostdlib', '-static', '-no-pie', '-Wl,--no-relax', '-Wl,--build-i
 class RiscvRelativeDataTableTests(unittest.TestCase):
     ENTRIES = 5
 
-    def source(self, guard, symbol, spill=False, target='.data.rel.ro', reference_inside=False, behind=0x7fffffff):
+    def source(self, guard, symbol, spill=False, target='.data.rel.ro', reference_inside=False, behind=0x7fffffff,
+               before='', lookup='lw a1,0(a1)', pointer_inside=False):
         """`pick` returns the pointer stored as a distance in `table`; the program adds up what the pointers point to."""
         n = self.ENTRIES
         targets = '\n'.join(f'value{i}: .dword {3**i}' for i in range(n))
@@ -55,10 +56,11 @@ class RiscvRelativeDataTableTests(unittest.TestCase):
             {check}
             lla s2,table
             {spills[0]}
+            {before}
             slli a0,a0,2
             add a1,a0,s2
             {spills[1]}
-            lw a1,0(a1)
+            {lookup}
             add a0,s2,a1
             addi sp,sp,16
             ret
@@ -79,6 +81,8 @@ class RiscvRelativeDataTableTests(unittest.TestCase):
             .section {target},"{'a' if target == '.rodata' else 'aw'}",@progbits
             .balign 8
             {targets}
+            {'.section .data,"aw",@progbits' if pointer_inside else ''}
+            {'.dword after' if pointer_inside else ''}
             .section .note.GNU-stack,"",@progbits
         '''
 
@@ -145,6 +149,25 @@ class RiscvRelativeDataTableTests(unittest.TestCase):
             with self.subTest(**options):
                 self.assert_complete(guard=5, symbol=False, **options)
 
+    def test_narrower_check_on_one_path_does_not_shorten_the_table(self):
+        """The second check bounds the index only on the path that it skips to."""
+        self.assert_complete(guard=5, symbol=False, strip=True,
+                             before='li t0,3\nbgeu a0,t0,1f\naddi a3,a3,1\n1:')
+
+    def test_check_on_one_path_only_is_no_proof(self):
+        self.assert_unproven(guard=None, symbol=False, strip=True,
+                             before='li t0,3\nbltu a0,t0,1f\naddi a3,a3,1\n1:')
+
+    def test_index_changed_after_the_check_is_no_proof(self):
+        self.assert_unproven(guard=5, symbol=False, strip=True, before='xori a0,a0,1\nxori a0,a0,1')
+
+    def test_unrecognized_lookup_is_never_silent(self):
+        """t[i-1] and t[i+2] load with an offset, a loop or Zba finds the entry in another way."""
+        for lookup in ('addi a1,a1,4\nlw a1,-4(a1)', 'addi a1,a1,-8\nlw a1,8(a1)',
+                       'mv a2,s2\n1: beq a2,a1,2f\naddi a2,a2,4\nj 1b\n2: lw a1,0(a2)'):
+            with self.subTest(lookup=lookup):
+                self.assert_unproven(guard=5, symbol=False, strip=True, lookup=lookup)
+
     def test_symbol_size(self):
         self.assert_complete(guard=None, symbol=True)
 
@@ -154,6 +177,14 @@ class RiscvRelativeDataTableTests(unittest.TestCase):
     def test_word_behind_a_guessed_table_is_left_alone(self):
         """A small number behind the table decodes into the table's own section. It is not an entry."""
         self.assert_unproven(guard=None, symbol=False, strip=True, behind=12)
+
+    def test_object_that_data_points_to_ends_the_proof(self):
+        """A mask can leave a table shorter than its range check: what lies behind may decode as an entry."""
+        self.assert_unproven(guard=7, symbol=False, strip=True, pointer_inside=True, behind=0x2000)
+
+    def test_numbers_within_a_proven_bound_stay_numbers(self):
+        """A bit mask can leave a table shorter than its range check. Only words that point elsewhere are entries."""
+        self.assert_complete(guard=6, symbol=False, strip=True, behind=12)
 
     def test_bound_beyond_the_table_is_no_proof(self):
         """An index range of 256 reaches past the table: the word behind it does not decode as an entry."""

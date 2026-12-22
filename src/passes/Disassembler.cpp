@@ -2267,6 +2267,26 @@ void checkRiscvRelativeDataTables(AnalysisPassResult &Result, souffle::SoufflePr
             Messages.push_back(Text.str());
         }
     }
+    if(auto *Ends = Program.getRelation("riscv_unproven_jump_table_end"))
+    {
+        std::map<std::pair<uint64_t, uint64_t>, uint64_t> Sites;
+        for(auto &Output : *Ends)
+        {
+            uint64_t Jump, Table, Entry;
+            Output >> Jump >> Table >> Entry;
+            auto [It, New] = Sites.try_emplace({Jump, Table}, Entry);
+            if(!New)
+                It->second = std::min(It->second, Entry);
+        }
+        for(auto [Site, Entry] : Sites)
+        {
+            std::stringstream Text;
+            Text << "jump table at 0x" << std::hex << Site.second << " read by the switch at 0x"
+                 << Site.first << ": end not proven, the bound holds on some paths only. Entries from 0x"
+                 << Entry << " on are guessed.";
+            Result.Warnings.push_back(Text.str());
+        }
+    }
     auto *Unproven = Program.getRelation("riscv_unproven_relative_data_table");
     if(!Unproven || Unproven->size() == 0)
         return;
