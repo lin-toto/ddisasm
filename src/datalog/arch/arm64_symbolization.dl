@@ -202,6 +202,9 @@ split_load_tail(EA,Offset,Reg_nn,Type):-
     arch.memory_access(_,EA,_,_,_,Reg,"NONE",_,Offset),
     // A post-index amount updates the base after the access, not its address.
     !instruction_post_index(EA),
+    // No LO12 relocation applies to the unscaled offset of LDUR and STUR.
+    instruction_get_operation(EA,Operation),
+    !contains("LDUR",Operation), !contains("STUR",Operation),
     reg_nonnull(Reg,Reg_nn),
     Type = "LDR/STR".
 

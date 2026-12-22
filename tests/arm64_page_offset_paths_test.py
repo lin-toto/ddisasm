@@ -92,6 +92,36 @@ SPILLED_PAGE = START + """
     .size pick,.-pick
 """ + DATA
 
+# A page is spilled and reloaded for its low part; then the slot is
+# overwritten with a pointer, whose use has no low part.
+SPILL_FORMS = START + """
+    .type pick,%function
+    pick:
+        stp x29,x30,[sp,#-64]!
+        add x29,sp,#48
+        adrp x0,target
+        {SAVE}
+        cbz x30,1f
+        mov x0,xzr
+    1:
+        {LOAD}
+        add x1,x1,:lo12:target
+        ldr w2,[x1]
+        adrp x0,object
+        add x0,x0,:lo12:object
+        {SAVE}
+        cbz x30,2f
+        mov x0,xzr
+    2:
+        {LOAD}
+        ldr w0,[x1]
+        cmp w0,w2
+        csel w0,w0,wzr,eq
+        ldp x29,x30,[sp],#64
+        ret
+    .size pick,.-pick
+""" + DATA
+
 # The call can unwind to the landing pad with a pointer in x27. The branch and
 # the stack-protector call, with a page in x27, cannot.
 LANDING_PAD = START + """
@@ -235,6 +265,21 @@ class Arm64PageOffsetPathsTest(unittest.TestCase):
     def test_zero_register_pair_overwrites_a_spilled_page(self):
         self.check_moved(SPILLED_PAGE.replace("{STORE}", "stp x0,xzr,[sp,#16]"))
 
+    def test_every_spill_form_keeps_the_low_part(self):
+        for save, load in (
+            ("stur x0,[x29,#-8]", "ldur x1,[x29,#-8]"),
+            ("stur x0,[x29,#4]", "ldur x1,[x29,#4]"),
+            ("str x0,[x29,#8]", "ldr x1,[x29,#8]"),
+            ("stp x0,x3,[x29,#-16]", "ldur x1,[x29,#-16]"),
+            ("stp x3,x0,[x29,#-16]", "ldur x1,[x29,#-8]"),
+            ("stur x0,[x29,#-16]", "ldp x1,x3,[x29,#-16]"),
+            ("stur x0,[sp,#20]", "ldur x1,[sp,#20]"),
+            ("stur x0,[sp,#-16]", "ldur x1,[sp,#-16]"),
+            ("stp x0,x3,[sp,#16]", "ldur x1,[sp,#16]"),
+        ):
+            with self.subTest(save=save, load=load):
+                self.check_moved(SPILL_FORMS.replace("{SAVE}", save).replace("{LOAD}", load))
+
     def test_only_unwinding_calls_reach_a_landing_pad(self):
         self.check_moved(LANDING_PAD)
 
@@ -257,6 +302,11 @@ class Arm64PageOffsetPathsTest(unittest.TestCase):
 
     def test_undecided_register_is_refused(self):
         self.check_refused(POINTER_USE.replace("{END}", "nop"))
+
+    def test_undecided_frame_slot_is_refused(self):
+        source = SPILL_FORMS.replace("{SAVE}", "stur x0,[x29,#-8]", 1)
+        source = source.replace("{SAVE}", "cbz x0,3f\n stur x0,[x29,#-8]\n 3:")
+        self.check_refused(source.replace("{LOAD}", "ldur x1,[x29,#-8]"))
 
     def test_undecided_stack_slot_is_refused(self):
         self.check_refused(SPILLED_PAGE.replace("{STORE}", "cbz x0,1f\n str x0,[sp,#16]\n 1:"))

@@ -65,9 +65,7 @@ function_non_maintained_reg("X30").
 pc_reg(""):-
     false.
 
-// TODO:
-frame_pointer(""):-
-    false.
+frame_pointer("X29").
 
 stack_pointer("SP").
 

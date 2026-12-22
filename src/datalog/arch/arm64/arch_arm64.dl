@@ -45,6 +45,8 @@ load_operation(Operation):-
     (
         contains("LDR", Operation)
         ;
+        contains("LDUR", Operation)
+        ;
         contains("LDP", Operation)
     ).
 
@@ -60,6 +62,8 @@ store_operation(Operation):-
     instruction_get_operation(_,Operation),
     (
         contains("STR", Operation)
+        ;
+        contains("STUR", Operation)
         ;
         contains("STP", Operation)
     ).
@@ -139,10 +143,15 @@ data_access_size(Operation,as(DestReg,register),Size):-
         substr(Operation,0,4) = "LDRB", Size = 1;
         substr(Operation,0,5) = "LDRSB", Size = 1;
         substr(Operation,0,4) = "LDRH", Size = 2;
-        substr(Operation,0,5) = "LDRSH", Size = 2
+        substr(Operation,0,5) = "LDRSH", Size = 2;
+        (Operation = "LDURB"; Operation = "LDURSB"), Size = 1;
+        (Operation = "LDURH"; Operation = "LDURSH"), Size = 2
     ).
 
 data_access_size("LDR",as(Reg,register),Size):-
+    register_size_bytes(Reg, Size).
+
+data_access_size("LDUR",as(Reg,register),Size):-
     register_size_bytes(Reg, Size).
 
 // Capstone likewise leaves the memory operand of a paired load at the
