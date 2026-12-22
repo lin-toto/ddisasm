@@ -75,12 +75,16 @@ TOTAL = sum(i*100+(i > 0)*(j*7+1) for i in range(OUTER) for j in range(INNER))
 @unittest.skipUnless(all(shutil.which(t) for t in ('ddisasm', 'gtirb-pprinter', CC, 'qemu-riscv64')),
                      'RISC-V frontend and toolchain required')
 class RiscvNestedUnboundedSwitchTests(unittest.TestCase):
-    # The page register is used twice in a row. The first page with the second low half lies inside `outer`.
+    # The page register is used twice in a row, 16 bytes apart. The first page with the second low half is the
+    # second entry of `outer`: cut there, no known case leads to the inner switch.
     REUSED = """1: auipc a6,%pcrel_hi(outer)
     addi a5,a6,%pcrel_lo(1b)
+    add a4,a4,a5
+    nop
+    nop
+    nop
 2: auipc a6,%pcrel_hi(inner)
     addi a6,a6,%pcrel_lo(2b)
-    add a4,a4,a5
 """
 
     def test_reused_page_register(self):
