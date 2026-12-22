@@ -2170,6 +2170,17 @@ riscv_split_base_use(EALo,Reg,EAUse):-
     Reg != "ZERO",
     reg_def_use.def_used(EACopy,Reg,EAUse,_).
 
+/**
+A use of a table address, whichever AUIPC pair formed it. Code that looks up an
+entry and later adds the table address may keep it in one register, reload it
+into another one, or form it a second time.
+*/
+.decl riscv_table_base_use(TableStart:address,Reg:register,EAUse:address)
+
+riscv_table_base_use(TableStart,Reg,EAUse):-
+    riscv_split_load(_,EABase,_,TableStart),
+    riscv_split_base_use(EABase,Reg,EAUse).
+
 // Keep the indexed address's definition when register allocation copies it
 // before the load. Only full-width MV/C.MV or ADDI with zero preserves this
 // address; narrowing operations and loads are not copy edges. Each edge
@@ -2240,8 +2251,8 @@ riscv_relative_jump_table_access(EAJump,TableStart,EALoad,RegIndexScaled):-
     ),
     data_access(EALoad,_,_,LoadAddrReg,"NONE",1,0,4),
     reg_def_use.def_used(EALoad,RegTarget,EAAdd,_),
-    arch.reg_reg_arithmetic_operation(EAAdd,RegJump,RegTarget,RegBase,1,0),
-    riscv_split_base_use(EABase,RegBase,EAAdd),
+    arch.reg_reg_arithmetic_operation(EAAdd,RegJump,RegTarget,RegBaseTarget,1,0),
+    riscv_table_base_use(TableStart,RegBaseTarget,EAAdd),
     reg_def_use.def_used(EAAdd,RegJump,EAJump,_),
     reg_jump(EAJump,RegJump),
     code(EAJump).
@@ -2284,8 +2295,8 @@ riscv_relative_jump_table_access(EAJump,TableStart,EALoad,RegIndex):-
     ),
     data_access(EALoad,_,_,LoadAddrReg,"NONE",1,0,4),
     reg_def_use.def_used(EALoad,RegTarget,EAAdd,_),
-    arch.reg_reg_arithmetic_operation(EAAdd,RegJump,RegTarget,RegBase,1,0),
-    riscv_split_base_use(EABase,RegBase,EAAdd),
+    arch.reg_reg_arithmetic_operation(EAAdd,RegJump,RegTarget,RegBaseTarget,1,0),
+    riscv_table_base_use(TableStart,RegBaseTarget,EAAdd),
     reg_def_use.def_used(EAAdd,RegJump,EAJump,_),
     reg_jump(EAJump,RegJump),
     code(EAJump),
@@ -2332,7 +2343,7 @@ riscv_relative_jump_table_access(EAJump,TableStart,EALoad,RegIndex):-
     ),
     data_access(EALoad,_,_,LoadAddrReg,"NONE",1,0,4),
     reg_def_use.def_used(EALoad,RegTarget,EAAdd,_),
-    riscv_split_base_use(EALo,RegBase,EAAdd),
+    riscv_table_base_use(TableStart,RegBase,EAAdd),
     arch.reg_reg_arithmetic_operation(EAAdd,RegJump,RegTarget,RegBase,1,0),
     reg_def_use.def_used(EAAdd,RegJump,EAJump,_),
     reg_jump(EAJump,RegJump),
