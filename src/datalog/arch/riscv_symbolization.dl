@@ -3077,7 +3077,9 @@ riscv_unrecognized_switch(EAJump,TableStart):-
         ;
         riscv_relative_jump_table_base(EAJump,TableStart)
     ),
-    !riscv_switch_with_entries(EAJump,TableStart).
+    !riscv_switch_with_entries(EAJump,TableStart),
+    // Retained relocations already relocate the entries.
+    !symbol_minus_symbol_from_relocation(TableStart,_,_,_,_,_).
 
 .decl riscv_switch_with_entries(EAJump:address,TableStart:address)
 
