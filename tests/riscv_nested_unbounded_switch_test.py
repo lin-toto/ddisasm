@@ -75,11 +75,27 @@ TOTAL = sum(i*100+(i > 0)*(j*7+1) for i in range(OUTER) for j in range(INNER))
 @unittest.skipUnless(all(shutil.which(t) for t in ('ddisasm', 'gtirb-pprinter', CC, 'qemu-riscv64')),
                      'RISC-V frontend and toolchain required')
 class RiscvNestedUnboundedSwitchTests(unittest.TestCase):
+    # The page register is used twice in a row. The first page with the second low half lies inside `outer`.
+    REUSED = """1: auipc a6,%pcrel_hi(outer)
+    addi a5,a6,%pcrel_lo(1b)
+2: auipc a6,%pcrel_hi(inner)
+    addi a6,a6,%pcrel_lo(2b)
+    add a4,a4,a5
+"""
+
+    def test_reused_page_register(self):
+        plain = '    lla a5,outer\n    add a4,a4,a5\n    lla a6,inner\n'
+        self.assertIn(plain, SOURCE)
+        self.check(SOURCE.replace(plain, self.REUSED))
+
     def test_both_tables_are_complete(self):
+        self.check(SOURCE)
+
+    def check(self, source):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             flags = [CC, '-nostdlib', '-static', '-no-pie', '-Wl,--no-relax']
-            (root/'t.S').write_text(SOURCE.replace('TOTAL', str(TOTAL)))
+            (root/'t.S').write_text(source.replace('TOTAL', str(TOTAL)))
             subprocess.run([*flags, str(root/'t.S'), '-o', str(root/'original')], check=True, capture_output=True)
             subprocess.run(['qemu-riscv64', str(root/'original')], check=True, timeout=10)
             names = subprocess.run(['riscv64-linux-gnu-nm', str(root/'original')], check=True, capture_output=True,

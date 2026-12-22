@@ -2666,6 +2666,8 @@ riscv_near_auipc(Reg,Page,EA,1):-
 
 riscv_near_auipc(Reg,Page,EANext,Distance+1):-
     riscv_near_auipc(Reg,Page,EA,Distance), Distance < 8,
+    // An overwritten page does not belong to a later low half.
+    !reg_def_use.def(EA,Reg),
     next(EA,EANext).
 
 riscv_table_boundary(Dest):-
