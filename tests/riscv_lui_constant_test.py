@@ -48,7 +48,7 @@ class RiscvLuiConstantTests(unittest.TestCase):
     def compile(self, name, source, flags):
         path = self.root/(name+'.c')
         path.write_text(source)
-        subprocess.run([CC, '-O2', *flags, '-c', str(path), '-o', str(self.root/(name+'.o'))],
+        subprocess.run([CC, *(['-O2'] if not any(f.startswith('-O') for f in flags) else []), *flags, '-c', str(path), '-o', str(self.root/(name+'.o'))],
                        check=True, capture_output=True)
         return self.root/(name+'.o')
 
@@ -80,6 +80,13 @@ class RiscvLuiConstantTests(unittest.TestCase):
                 at, base = high[m[4].split(',')[0]]
                 pairs.append((at, int(m[1], 16), base+int(m[4].split(',')[1].split()[0], 0)))
         return [p for p in pairs if p[2] >= 0x10000]
+
+    def in_section(self, binary, name, address):
+        table = subprocess.run(['riscv64-linux-gnu-readelf', '-SW', str(binary)], check=True,
+                               capture_output=True, text=True).stdout
+        found = re.search(r'\]\s+'+re.escape(name)+r'\s+\S+\s+([0-9a-f]+)\s+\S+\s+([0-9a-f]+)', table)
+        start, size = (int(x, 16) for x in found.groups())
+        return start <= address < start+size
 
     def lift(self, binary, *flags):
         out = self.root/'lift.gtirb'
@@ -116,10 +123,47 @@ class RiscvLuiConstantTests(unittest.TestCase):
             self.assertNotIn(high, expressions)
             self.assertNotIn(low, expressions)
 
-    def test_number_in_auipc_program(self):
+    def test_number_next_to_auipc_addresses(self):
+        """`limit` is inlined into main, which forms its own data addresses with AUIPC: that proves the number."""
         for strip in (False, True):
-            with self.subTest(strip=strip):
-                self.assert_number(*self.number_program('__attribute__((noinline))', '', strip=strip))
+            for flags in ((), ('--allow-ambiguous-data-pointers',)):
+                with self.subTest(strip=strip, flags=flags):
+                    self.assert_number(*self.number_program('static inline', '', strip=strip), *flags)
+
+    def test_number_without_proof_is_reported(self):
+        """The function shows no code model. The rest of the program does not prove anything about it."""
+        for strip in (False, True):
+            binary, value = self.number_program('__attribute__((noinline))', '', strip=strip)
+            (high, low), = self.sites(binary, value)
+            expressions, log = self.lift(binary)
+            self.assertIsNone(expressions)
+            self.assertIn(f'ambiguous LUI constant at 0x{high:x} with low half at 0x{low:x} ', log)
+            expressions, log = self.lift(binary, '--allow-ambiguous-data-pointers')
+            self.assertIsNotNone(expressions, log)
+            self.assertIn(high, expressions)
+            self.assertIn(f'ambiguous LUI constant at 0x{high:x} with low half at 0x{low:x} ', log)
+
+    def test_medlow_program_that_only_passes_addresses(self):
+        """No LUI address is ever dereferenced here, so nothing shows that the program forms addresses with LUI."""
+        source = '''
+            #include <stdio.h>
+            int main(int c, char **v) { puts("first text"); puts("second text"); printf("%d %s\\n", c, "third text"); }
+        '''
+        for optimize in ('-O0', '-O1', '-O2', '-O3', '-Os'):
+            for strip in (False, True):
+                with self.subTest(optimize=optimize, strip=strip):
+                    binary = self.link([self.compile('calls', source, [*MEDLOW, optimize])], strip=strip)
+                    pairs = [p for p in self.lui_pairs(binary) if self.in_section(binary, '.rodata', p[2])]
+                    self.assertGreaterEqual(len(pairs), 3)
+                    expressions, log = self.lift(binary)
+                    if expressions is None:
+                        self.assertIn('ambiguous LUI constant at', log)
+                    expressions, log = self.lift(binary, '--allow-ambiguous-data-pointers')
+                    self.assertIsNotNone(expressions, log)
+                    for high, low, _ in pairs:
+                        self.assertIn(high, expressions)
+                        self.assertIn(low, expressions)
+                        self.assertIn(f'ambiguous LUI constant at 0x{high:x} ', log)
 
     def test_medlow_addresses_with_symbols_or_uses(self):
         binary = self.link([self.compile('strings', STRINGS, MEDLOW)], relocations=True)
@@ -192,7 +236,8 @@ class RiscvLuiConstantTests(unittest.TestCase):
                 self.assertRegex(log, f'only because a symbol is at its value: 0x{high:x} with low half at 0x{low:x} '
                                       r'\(value 0x[0-9a-f]+, symbol text\)')
 
-    def test_startup_code_is_not_reported(self):
+    def test_startup_code_is_not_refused(self):
+        """Its section boundaries keep their addresses. With symbols, or stripped, it needs no message."""
         for strip in (False, True):
             binary = self.link([self.compile('plain', 'int main(void){return 0;}', MEDANY)], strip=strip)
             expressions, log = self.lift(binary)

@@ -942,15 +942,16 @@ riscv_symbol_only_absolute(EAHi,EALo,Dest,Name):-
     !match("[$][dx].*",Name).
 
 /**
-Without evidence the code model decides.  A compiler forms the data addresses
-of one function either with LUI (medlow) or with AUIPC (medany, PIC).  So the
-value is a number if its function forms a data address with AUIPC, or if no LUI
-in the whole program is proven to form an address.
+Without evidence only the code model can show a number. A compiler forms the
+data addresses of one function either with LUI (medlow) or with AUIPC (medany,
+PIC). So the value is a number if its own function forms a data address with
+AUIPC. Nothing else proves it: a program that only passes its addresses to
+calls shows no sign of an address anywhere.
 
-In every other case it may be a medlow address that is only passed on, for
-example a string argument in a stripped program.  That case must never be
-decided in silence: riscv_ambiguous_absolute refuses it, or keeps the address
-with a warning under --allow-ambiguous-data-pointers (checked in C++).
+In every other case it may be a medlow address, for example a string argument.
+That case must never be decided in silence: riscv_ambiguous_absolute refuses
+it, or keeps the address with a warning under --allow-ambiguous-data-pointers
+(checked in C++).
 */
 .decl riscv_unproven_absolute_high(EAHi:address)
 
@@ -964,35 +965,6 @@ riscv_unproven_absolute_function(EAHi,Beg,End):-
     riscv_unproven_absolute_high(EAHi),
     metadata_function_extent(Beg,End),
     Beg <= EAHi, EAHi < End.
-
-// The start-up objects of the toolchain have their own code model, and every
-// program contains them.  Their one access through LUI is the one-byte "already
-// done" flag in the function of the first .fini_array entry.  It says nothing
-// about the code model of the program itself.
-.decl riscv_startup_flag_access(EALo:address)
-
-riscv_startup_flag_access(EALo):-
-    loaded_section(Array,_,".fini_array"),
-    data_word(Array,8,Value),
-    Beg = as(Value,address),
-    End = min EA:{arch.return(EA), EA >= Beg},
-    riscv_scored_absolute_split_load(_,EALo,_,_),
-    Beg <= EALo, EALo <= End,
-    instruction_get_operation(EALo,Operation),
-    (Operation = "LBU"; Operation = "LB"; Operation = "SB").
-
-.decl riscv_lui_forms_addresses()
-
-riscv_lui_forms_addresses():-
-    riscv_scored_absolute_split_load(EAHi,EALo,_,_),
-    (
-        riscv_absolute_pointer_use(EALo),
-        !riscv_startup_flag_access(EALo)
-        ;
-        instruction_has_relocation(EAHi,_)
-        ;
-        instruction_has_relocation(EALo,_)
-    ).
 
 // GOT slots do not count: medlow code reaches thread-local offsets and weak
 // symbols through the GOT with AUIPC, too.
@@ -1018,10 +990,6 @@ riscv_absolute_number(EAHi):-
     riscv_unproven_absolute_function(EAHi,Beg,End),
     riscv_auipc_data_page(EAPage),
     Beg <= EAPage, EAPage < End.
-
-riscv_absolute_number(EAHi):-
-    riscv_unproven_absolute_high(EAHi),
-    !riscv_lui_forms_addresses().
 
 .decl riscv_ambiguous_absolute(EAHi:address,EALo:address,Dest:address)
 .output riscv_ambiguous_absolute
