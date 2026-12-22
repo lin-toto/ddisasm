@@ -236,6 +236,17 @@ class RiscvLuiConstantTests(unittest.TestCase):
                 self.assertRegex(log, f'only because a symbol is at its value: 0x{high:x} with low half at 0x{low:x} '
                                       r'\(value 0x[0-9a-f]+, symbol text\)')
 
+    def test_label_inside_code_is_no_symbol_evidence(self):
+        """A number that equals the address of a local label in the middle of a function stays a number."""
+        source, value = NUMBER % ('static inline', '__asm__ volatile("spot%=:");'), 1 << 20
+        for _ in range(3):
+            binary = self.link([self.compile('number', source, [*MEDANY, f'-DK={value}'])])
+            value = min(v for n, v in self.symbols(binary).items() if n.startswith('spot'))
+        self.assertTrue(self.sites(binary, value))
+        self.assert_number(binary, value)
+        _, log = self.lift(binary)
+        self.assertNotIn('LUI constant', log)
+
     def test_startup_code_is_not_refused(self):
         """Its section boundaries keep their addresses. With symbols, or stripped, it needs no message."""
         for strip in (False, True):

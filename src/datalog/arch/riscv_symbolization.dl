@@ -891,6 +891,25 @@ riscv_absolute_pointer_use(EALo):-
     reg_def_use.def_used(EASum,Sum,EAUse,_),
     arch.memory_access(_,EAUse,_,_,_,Sum,_,_,_).
 
+/**
+A symbol that names something at EA. Labels inside code do not: compilers leave
+local ones, even without a name, at the start of any block.
+*/
+.decl riscv_symbol_names_object(EA:address,Name:symbol)
+
+riscv_symbol_names_object(EA,Name):-
+    riscv_scored_absolute_split_load(_,_,_,EA),
+    defined_symbol(EA,_,Type,Scope,_,_,_,_,Name),
+    // Mapping symbols mark every switch between code and data.
+    Name != "", !match("[$][dx].*",Name),
+    (
+        !code(EA)
+        ;
+        Type = "FUNC"
+        ;
+        Scope != "LOCAL"
+    ).
+
 // Kind is "symbol" if a symbol at the target is the only sign, else "proof".
 .decl riscv_absolute_low_evidence(EALo:address,Kind:symbol)
 
@@ -909,9 +928,7 @@ riscv_absolute_low_evidence(EALo,"proof"):-
 
 riscv_absolute_low_evidence(EALo,"symbol"):-
     riscv_scored_absolute_split_load(_,EALo,_,Dest),
-    defined_symbol(Dest,_,_,_,_,_,_,_,Name),
-    // Mapping symbols mark every switch between code and data, not an object.
-    !match("[$][dx].*",Name).
+    riscv_symbol_names_object(Dest,_).
 
 riscv_absolute_low_evidence(EALo,"proof"):-
     riscv_scored_absolute_split_load(_,EALo,_,Dest),
@@ -938,8 +955,7 @@ riscv_symbol_only_absolute(EAHi,EALo,Dest,Name):-
     riscv_scored_absolute_split_load(EAHi,EALo,_,Dest),
     riscv_absolute_high_evidence(EAHi,"symbol"),
     !riscv_absolute_high_evidence(EAHi,"proof"),
-    defined_symbol(Dest,_,_,_,_,_,_,_,Name),
-    !match("[$][dx].*",Name).
+    riscv_symbol_names_object(Dest,Name).
 
 /**
 Without evidence only the code model can show a number. A compiler forms the
