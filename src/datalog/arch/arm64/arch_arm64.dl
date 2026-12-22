@@ -122,6 +122,11 @@ syscall_operation("SVC").
 return_operation("RET").
 
 halt_operation("HLT").
+// Compilers emit BRK as a trap (GCC's isolated null dereferences, both
+// compilers' __builtin_trap). The bytes after it belong to other code, so a
+// fallthrough would join unrelated register definitions. UD2 (x86) and EBREAK
+// (RISC-V) are modelled the same way.
+halt_operation("BRK").
 
 cmp_operation("CMP").
 
