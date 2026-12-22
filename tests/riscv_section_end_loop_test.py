@@ -108,6 +108,18 @@ class RiscvSectionEndLoopTests(unittest.TestCase):
         self.check('addi a5,a5,8', False, bound='lla gp,__global_pointer$\n .option push\n .option relax\n'
                                                 ' lla a7,values+48\n .option pop', relax=True, named=True)
 
+    def test_startup_code_needs_no_message(self):
+        """It compares an address with itself. The linker forms both from the global pointer."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'t.c').write_text('int data = 3; int main(int c, char **v) { return data - 3; }')
+            for flags in ((), ('-no-pie',)):
+                with self.subTest(flags=flags):
+                    subprocess.run([CC, *flags, str(root/'t.c'), '-o', str(root/'t')], check=True, capture_output=True)
+                    lift = subprocess.run(['ddisasm', str(root/'t'), '--ir', str(root/'t.gtirb'), '-j', '1'],
+                                          check=True, capture_output=True, text=True)
+                    self.assertNotIn('without proof', lift.stdout+lift.stderr)
+
     def test_one_unknown_start(self):
         """On one path the pointer comes from memory or from the caller: no proof, and never in silence."""
         for start in ('beqz a0,loop\n ld a5,0(sp)', 'beqz a0,loop\n mv a5,a3', 'beqz a0,loop\n lla a5,flag'):
