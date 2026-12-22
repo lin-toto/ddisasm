@@ -2186,6 +2186,152 @@ PlainDataWords checkAmbiguousDataPointers(AnalysisPassResult &Result,
     return PlainWords;
 }
 
+// A LUI constant that equals an address of the program, with nothing that shows
+// which of the two it is. Never decided in silence: refused, or kept as an
+// address with a warning that names every site.
+void checkRiscvAmbiguousAbsolutes(AnalysisPassResult &Result, souffle::SouffleProgram &Program,
+                                  bool AllowAmbiguousDataPointers)
+{
+    // Relations of (upper half, lower half, value[, name]): one warning for each site.
+    auto Report = [&](const char *Relation, const char *Text, bool HasName) {
+        std::map<std::tuple<uint64_t, uint64_t, uint64_t>, std::string> Sites;
+        for(auto &Output : *Program.getRelation(Relation))
+        {
+            uint64_t High, Low, Value;
+            std::string Name;
+            Output >> High >> Low >> Value;
+            if(HasName)
+                Output >> Name;
+            auto [It, New] = Sites.try_emplace({High, Low, Value}, Name);
+            if(!New && Name < It->second)
+                It->second = Name;
+        }
+        for(const auto &[Site, Name] : Sites)
+        {
+            auto [High, Low, Value] = Site;
+            std::stringstream Warning;
+            Warning << Text << ": 0x" << std::hex << High << " with low half at 0x" << Low
+                    << " (value 0x" << Value << (HasName ? ", " : "") << Name << ").";
+            Result.Warnings.push_back(Warning.str());
+        }
+    };
+    if(!Program.getRelation("riscv_ambiguous_absolute"))
+        return;
+    Report("riscv_name_only_absolute",
+           "LUI constant kept as an address only because a name is at its value", true);
+    Report("riscv_medlow_absolute",
+           "LUI constant kept as an address only because no compiled function reaches data with AUIPC",
+           false);
+    Report("riscv_numeric_absolute", "LUI constant kept as a number although it equals an address",
+           false);
+    std::map<std::tuple<uint64_t, uint64_t, uint64_t>, uint64_t> Boundaries;
+    for(auto &Output : *Program.getRelation("riscv_unproven_boundary"))
+    {
+        uint64_t High, Low, Value, Compare;
+        Output >> High >> Low >> Value >> Compare;
+        auto [It, New] = Boundaries.try_emplace({High, Low, Value}, Compare);
+        if(!New)
+            It->second = std::min(It->second, Compare);
+    }
+    for(auto [Site, Compare] : Boundaries)
+    {
+        auto [High, Low, Value] = Site;
+        std::stringstream Warning;
+        Warning << "section boundary taken as the start of the next section without proof: 0x"
+                << std::hex << High << " with low half at 0x" << Low << " (value 0x" << Value
+                << ", compared at 0x" << Compare << ").";
+        Result.Warnings.push_back(Warning.str());
+    }
+    auto *Ambiguous = Program.getRelation("riscv_ambiguous_absolute");
+    if(Ambiguous->size() == 0)
+        return;
+    std::set<std::tuple<uint64_t, uint64_t, uint64_t>> Sites;
+    for(auto &Output : *Ambiguous)
+    {
+        uint64_t High, Low, Value;
+        Output >> High >> Low >> Value;
+        Sites.emplace(High, Low, Value);
+    }
+    std::stringstream Message;
+    Message << (AllowAmbiguousDataPointers ? "Allowing" : "Refusing")
+            << " ambiguous LUI constants without address evidence. "
+            << "These values may be numbers; relayout would change them.\n";
+    for(auto [High, Low, Value] : Sites)
+        Message << "\tambiguous LUI constant at 0x" << std::hex << High << " with low half at 0x"
+                << Low << " (value 0x" << Value << ")\n";
+    Message << "Link with --emit-relocs and retain the static relocation tables, or build with "
+               "-mcmodel=medany. --allow-ambiguous-data-pointers keeps them as addresses.";
+    auto &Messages = AllowAmbiguousDataPointers ? Result.Warnings : Result.Errors;
+    Messages.push_back(Message.str());
+}
+
+// A table of 32-bit distances to objects in another section whose end is not
+// proven. Never decided in silence: refused, or guessed with a named warning.
+void checkRiscvRelativeDataTables(AnalysisPassResult &Result, souffle::SouffleProgram &Program,
+                                  bool AllowAmbiguousDataPointers)
+{
+    if(auto *Switches = Program.getRelation("riscv_unrecognized_switch"))
+    {
+        std::set<std::pair<uint64_t, uint64_t>> Sites;
+        for(auto &Output : *Switches)
+        {
+            uint64_t Jump, Table;
+            Output >> Jump >> Table;
+            Sites.emplace(Jump, Table);
+        }
+        for(auto [Jump, Table] : Sites)
+        {
+            std::stringstream Text;
+            Text << "unrecognized RISC-V switch at 0x" << std::hex << Jump << " with table 0x" << Table
+                 << ": its entries stay numbers and its targets are unknown.";
+            auto &Messages = AllowAmbiguousDataPointers ? Result.Warnings : Result.Errors;
+            Messages.push_back(Text.str());
+        }
+    }
+    if(auto *Ends = Program.getRelation("riscv_unproven_jump_table_end"))
+    {
+        std::map<std::pair<uint64_t, uint64_t>, uint64_t> Sites;
+        for(auto &Output : *Ends)
+        {
+            uint64_t Jump, Table, Entry;
+            Output >> Jump >> Table >> Entry;
+            auto [It, New] = Sites.try_emplace({Jump, Table}, Entry);
+            if(!New)
+                It->second = std::min(It->second, Entry);
+        }
+        for(auto [Site, Entry] : Sites)
+        {
+            std::stringstream Text;
+            Text << "jump table at 0x" << std::hex << Site.second << " read by the switch at 0x"
+                 << Site.first << ": end not proven, the bound holds on some paths only. Entries from 0x"
+                 << Entry << " on are guessed.";
+            Result.Warnings.push_back(Text.str());
+        }
+    }
+    auto *Unproven = Program.getRelation("riscv_unproven_relative_data_table");
+    if(!Unproven || Unproven->size() == 0)
+        return;
+    std::map<uint64_t, std::pair<std::set<uint64_t>, std::set<uint64_t>>> Tables;
+    for(auto &Output : *Unproven)
+    {
+        uint64_t Table, Load, Entry;
+        Output >> Table >> Load >> Entry;
+        Tables[Table].first.insert(Load);
+        Tables[Table].second.insert(Entry);
+    }
+    std::stringstream Message;
+    Message << (AllowAmbiguousDataPointers ? "Guessing" : "Refusing")
+            << " the end of relative data tables that point into another section.\n";
+    for(const auto &[Table, Sites] : Tables)
+        Message << "\trelative data table at 0x" << std::hex << Table << " read at 0x"
+                << *Sites.first.begin() << ": " << std::dec << Sites.second.size()
+                << " possible entries into another section, end not proven\n";
+    Message << "Link with --emit-relocs and retain the static relocation tables. "
+               "--allow-ambiguous-data-pointers takes every word that decodes as an entry.";
+    auto &Messages = AllowAmbiguousDataPointers ? Result.Warnings : Result.Errors;
+    Messages.push_back(Message.str());
+}
+
 // A spilled-AUIPC pair that remains numeric cannot survive relayout. This is
 // fatal (and is not waived by --ignore-errors or by the ambiguous-data-pointer
 // override) so the numeric fallback can never pass silently again.

@@ -61,8 +61,13 @@ table: .long case0-table,case1-table,case0-table
                       "-static", "-no-pie", "-Wl,--no-relax,--build-id=none"]
                 subprocess.run(cc + [str(root / "input.S"), "-o", str(root / "input")],
                                check=True, capture_output=True, timeout=30)
-                subprocess.run(["ddisasm", str(root / "input"), "--ir", str(root / "input.gtirb"), "-j", "1"],
-                               check=True, capture_output=True, timeout=60)
+                # The overwritten case still jumps to a loaded word plus the table: refused, or named under the override.
+                lift = ["ddisasm", str(root / "input"), "--ir", str(root / "input.gtirb"), "-j", "1"]
+                run = subprocess.run(lift, capture_output=True, text=True, timeout=60)
+                self.assertEqual(run.returncode != 0, overwrite, run.stdout + run.stderr)
+                if overwrite:
+                    self.assertIn("unrecognized RISC-V switch at", run.stdout + run.stderr)
+                    subprocess.run(lift + ["--allow-ambiguous-data-pointers"], check=True, capture_output=True, timeout=60)
                 module = gtirb.IR.load_protobuf(root / "input.gtirb").modules[0]
                 table = next(module.symbols_named("table")).referent
                 for offset in (0, 4, 8):
