@@ -991,7 +991,53 @@ riscv_absolute_split_load(EAHi,EALo,IndexLo,Dest):-
 // Keep the symbolic_operand guard as well as the stricter positive-evidence
 // gate so architecture-specific negative evidence (such as stack adjustment
 // or scalar-logic use) can still override an exact-symbol coincidence.
-riscv_symbolic_absolute_split_load(EAHi,EALo,IndexLo,Dest):-
+.decl riscv_scored_absolute_split_load(EAHi:address,EALo:address,IndexLo:operand_index,Dest:address)
+
+/**
+Start-up code mixes both forms in every code model. It has no unwind entry,
+except for the function at the entry point.
+*/
+.decl riscv_compiled_function(Beg:address,End:address)
+
+riscv_compiled_function(Beg,End):-
+    binary_type("EXEC"),
+    metadata_function_extent(Beg,End),
+    entry_point(Entry),
+    (Entry < Beg; Entry >= End).
+
+// GOT slots do not count: medlow code reaches thread-local offsets and weak
+// symbols through the GOT with AUIPC, too.
+.decl riscv_auipc_data_page(EAPage:address)
+
+riscv_auipc_data_page(EAPage):-
+    binary_type("EXEC"),
+    riscv_split_load(EAPage,_,_,Data),
+    data_segment(BegData,EndData),
+    BegData <= Data, Data < EndData,
+    !riscv_got_slot_page(EAPage).
+
+.decl riscv_got_slot_page(EAPage:address)
+
+riscv_got_slot_page(EAPage):-
+    riscv_split_load(EAPage,_,_,Slot),
+    loaded_section(BegGot,EndGot,".got"),
+    BegGot <= Slot, Slot < EndGot.
+
+.decl riscv_compiled_auipc_data_page(EAPage:address)
+
+riscv_compiled_auipc_data_page(EAPage):-
+    riscv_auipc_data_page(EAPage),
+    riscv_compiled_function(Beg,End),
+    Beg <= EAPage, EAPage < End.
+
+// No compiled function reaches data through AUIPC.
+.decl riscv_medlow_file()
+
+riscv_medlow_file():-
+    binary_isa("RISCV64"), binary_type("EXEC"),
+    !riscv_compiled_auipc_data_page(_).
+
+riscv_scored_absolute_split_load(EAHi,EALo,IndexLo,Dest):-
     riscv_absolute_split_load(EAHi,EALo,IndexLo,Dest),
     !elf_absolute_operand_without_relocation(EAHi,1),
     !elf_absolute_operand_without_relocation(EALo,IndexLo),
@@ -1003,6 +1049,263 @@ riscv_symbolic_absolute_split_load(EAHi,EALo,IndexLo,Dest):-
         ;
         symbolic_operand_total_points(EAHi,1,Points),
         Points > 0
+        ;
+        // The callback of a call, for example to atexit.
+        metadata_function_extent(Dest,_),
+        riscv_medlow_file()
+    ).
+
+/**
+The score alone cannot tell an address from a number that equals one: a number
+that is later added to a pointer scores like an address, and a data address is
+accepted without any score.  So a scored pair also needs evidence:
+
+- a relocation on either half,
+- a symbol or a section boundary exactly at the target (start-up code names
+  boundaries whose symbols a stripped program no longer has); a number can equal
+  it, too, so this alone is reported, or
+- a comparison with a second construction of the same value: the start-up code
+  compares two boundaries that coincide, while a compiler folds equal numbers, or
+- a use of the completed value itself as a pointer: the low half accesses
+  memory, or the value (also after register copies) is the base of an access,
+  the target of a jump or call, or the base that a scaled index is added to.
+
+The halves of one address share evidence through a shared LUI or a shared low.
+*/
+.decl riscv_absolute_value_copy(EALo:address,EA:address,Reg:register)
+
+riscv_absolute_value_copy(EALo,EALo,Reg):-
+    riscv_scored_absolute_split_load(_,EALo,_,_),
+    !arch.memory_access(_,EALo,_,_,_,_,_,_,_),
+    (
+        arch.reg_arithmetic_operation(EALo,Reg,_,1,_)
+        ;
+        arch.move_reg_reg(EALo,Reg,_)
+    ).
+
+riscv_absolute_value_copy(EALo,EA,Reg):-
+    riscv_absolute_value_copy(EALo,EAPrev,RegPrev),
+    reg_def_use.def_used(EAPrev,RegPrev,EA,_),
+    arch.move_reg_reg(EA,Reg,RegPrev).
+
+.decl riscv_absolute_pointer_use(EALo:address)
+
+riscv_absolute_pointer_use(EALo):-
+    riscv_scored_absolute_split_load(_,EALo,_,_),
+    arch.memory_access(_,EALo,_,_,_,_,_,_,_).
+
+riscv_absolute_pointer_use(EALo):-
+    riscv_absolute_value_copy(EALo,EA,Reg),
+    reg_def_use.def_used(EA,Reg,EAUse,_),
+    (
+        arch.memory_access(_,EAUse,_,_,_,Reg,_,_,_)
+        ;
+        reg_jump(EAUse,Reg)
+        ;
+        reg_call(EAUse,Reg)
+    ).
+
+riscv_absolute_pointer_use(EALo):-
+    riscv_absolute_value_copy(EALo,EA,Reg),
+    reg_def_use.def_used(EA,Reg,EASum,_),
+    arch.reg_reg_arithmetic_operation(EASum,Sum,Reg,Index,Mult,0),
+    (
+        Mult > 1
+        ;
+        Mult = 1,
+        reg_def_use.def_used(EAIndex,Index,EASum,_),
+        arch.reg_arithmetic_operation(EAIndex,Index,_,Scale,0),
+        Scale > 1
+    ),
+    reg_def_use.def_used(EASum,Sum,EAUse,_),
+    arch.memory_access(_,EAUse,_,_,_,Sum,_,_,_).
+
+/**
+A symbol that names something at EA. Labels inside code do not: compilers leave
+local ones, even without a name, at the start of any block.
+*/
+.decl riscv_symbol_names_object(EA:address,Name:symbol)
+
+riscv_symbol_names_object(EA,Name):-
+    riscv_scored_absolute_split_load(_,_,_,EA),
+    defined_symbol(EA,_,Type,Scope,_,_,_,_,Name),
+    // Mapping symbols mark every switch between code and data.
+    Name != "", !match("[$][dx].*",Name),
+    (
+        !code(EA)
+        ;
+        Type = "FUNC"
+        ;
+        Scope != "LOCAL"
+    ).
+
+// What the program names at EA: a symbol, or a section boundary.
+.decl riscv_named_address(EA:address,Name:symbol)
+
+riscv_named_address(EA,cat("symbol ",Name)):-
+    riscv_symbol_names_object(EA,Name).
+
+riscv_named_address(EA,Name):-
+    riscv_scored_absolute_split_load(_,_,_,EA),
+    (
+        loaded_section(EA,_,Section), Name = cat("start of ",Section)
+        ;
+        loaded_section(_,EA,Section), Name = cat("end of ",Section)
+    ).
+
+// Kind is "name" if a name at the target is the only sign, else "proof".
+.decl riscv_absolute_low_evidence(EALo:address,Kind:symbol)
+
+.decl riscv_absolute_high_evidence(EAHi:address,Kind:symbol)
+
+riscv_absolute_low_evidence(EALo,"proof"):-
+    riscv_absolute_pointer_use(EALo).
+
+riscv_absolute_low_evidence(EALo,"proof"):-
+    riscv_scored_absolute_split_load(EAHi,EALo,_,_),
+    (
+        instruction_has_relocation(EAHi,_)
+        ;
+        instruction_has_relocation(EALo,_)
+    ).
+
+riscv_absolute_low_evidence(EALo,"proof"):-
+    riscv_scored_absolute_split_load(EAHi,EALo,_,Dest),
+    riscv_scored_absolute_split_load(EAOtherHi,EAOther,_,Dest),
+    EAOtherHi != EAHi, EAOther != EALo,
+    reg_def_use.def_used(EALo,Reg,EAUse,_),
+    reg_def_use.def_used(EAOther,OtherReg,EAUse,_),
+    (
+        cmp_reg_to_reg(EAUse,Reg,OtherReg)
+        ;
+        arch.reg_reg_arithmetic_operation(EAUse,_,Reg,OtherReg,-1,0)
+        ;
+        arch.reg_reg_arithmetic_operation(EAUse,_,OtherReg,Reg,-1,0)
+    ).
+
+riscv_absolute_low_evidence(EALo,"name"):-
+    riscv_scored_absolute_split_load(_,EALo,_,Dest),
+    riscv_named_address(Dest,_).
+
+riscv_absolute_low_evidence(EALo,Kind):-
+    riscv_scored_absolute_split_load(EAHi,EALo,_,_),
+    riscv_absolute_high_evidence(EAHi,Kind).
+
+riscv_absolute_high_evidence(EAHi,Kind):-
+    riscv_scored_absolute_split_load(EAHi,EALo,_,_),
+    riscv_absolute_low_evidence(EALo,Kind).
+
+// Kept as an address, but never in silence: a number can equal a named address,
+// too. Reported in C++ with the site and the name.
+.decl riscv_name_only_absolute(EAHi:address,EALo:address,Dest:address,Name:symbol)
+.output riscv_name_only_absolute
+
+riscv_name_only_absolute(EAHi,EALo,Dest,Name):-
+    riscv_scored_absolute_split_load(EAHi,EALo,_,Dest),
+    riscv_absolute_high_evidence(EAHi,"name"),
+    !riscv_absolute_high_evidence(EAHi,"proof"),
+    riscv_named_address(Dest,Name).
+
+/**
+Without evidence only the code model can show a number. A compiler forms the
+data addresses of one function either with LUI (medlow) or with AUIPC (medany,
+PIC). So the value is a number if its own function forms a data address with
+AUIPC, and nothing in the program indicates medlow code. A medlow function can
+contain an AUIPC address, too, in inline assembly. No sign of a LUI address is
+no proof on its own: a program may only pass its addresses to calls.
+
+In every other case it may be a medlow address, for example a string argument.
+If no compiled function reaches data with AUIPC, the file is medlow and the
+value is kept as an address. Otherwise riscv_ambiguous_absolute refuses it,
+or keeps the address under --allow-ambiguous-data-pointers. None of this is
+decided in silence: C++ names every site, also the numbers.
+*/
+.decl riscv_unproven_absolute_high(EAHi:address)
+
+riscv_unproven_absolute_high(EAHi):-
+    riscv_scored_absolute_split_load(EAHi,_,_,_),
+    !riscv_absolute_high_evidence(EAHi,_).
+
+.decl riscv_unproven_absolute_function(EAHi:address,Beg:address,End:address)
+
+riscv_unproven_absolute_function(EAHi,Beg,End):-
+    riscv_unproven_absolute_high(EAHi),
+    metadata_function_extent(Beg,End),
+    Beg <= EAHi, EAHi < End.
+
+.decl riscv_unproven_absolute_next_to_auipc(EAHi:address)
+
+riscv_unproven_absolute_next_to_auipc(EAHi):-
+    riscv_unproven_absolute_function(EAHi,Beg,End),
+    riscv_auipc_data_page(EAPage),
+    Beg <= EAPage, EAPage < End.
+
+.decl riscv_medlow_sign()
+
+riscv_medlow_sign():-
+    riscv_scored_absolute_split_load(EAHi,EALo,_,_),
+    (
+        riscv_absolute_pointer_use(EALo)
+        ;
+        instruction_has_relocation(EAHi,_)
+        ;
+        instruction_has_relocation(EALo,_)
+    ),
+    riscv_compiled_function(Beg,End),
+    Beg <= EALo, EALo < End.
+
+riscv_medlow_sign():-
+    riscv_unproven_absolute_high(EAHi),
+    !riscv_unproven_absolute_next_to_auipc(EAHi).
+
+.decl riscv_absolute_number(EAHi:address)
+
+riscv_absolute_number(EAHi):-
+    riscv_unproven_absolute_next_to_auipc(EAHi),
+    !riscv_medlow_sign().
+
+.decl riscv_medlow_absolute(EAHi:address,EALo:address,Dest:address)
+.output riscv_medlow_absolute
+
+riscv_medlow_absolute(EAHi,EALo,Dest):-
+    riscv_scored_absolute_split_load(EAHi,EALo,_,Dest),
+    riscv_unproven_absolute_high(EAHi),
+    !riscv_absolute_number(EAHi),
+    riscv_medlow_file().
+
+.decl riscv_ambiguous_absolute(EAHi:address,EALo:address,Dest:address)
+.output riscv_ambiguous_absolute
+
+riscv_ambiguous_absolute(EAHi,EALo,Dest):-
+    riscv_scored_absolute_split_load(EAHi,EALo,_,Dest),
+    riscv_unproven_absolute_high(EAHi),
+    !riscv_absolute_number(EAHi),
+    !riscv_medlow_absolute(EAHi,EALo,Dest).
+
+riscv_symbolic_absolute_split_load(EAHi,EALo,IndexLo,Dest):-
+    riscv_scored_absolute_split_load(EAHi,EALo,IndexLo,Dest),
+    !riscv_absolute_number(EAHi).
+
+/**
+A number that equals an address: any data address, or the start of a function
+(for example a callback in a stripped program). Known numbers are left out:
+stack adjustments, multipliers, and values without the relocation that an
+address in this file would have.
+*/
+.decl riscv_numeric_absolute(EAHi:address,EALo:address,Dest:address)
+.output riscv_numeric_absolute
+
+riscv_numeric_absolute(EAHi,EALo,Dest):-
+    riscv_absolute_split_load(EAHi,EALo,IndexLo,Dest),
+    !riscv_symbolic_absolute_split_load(EAHi,EALo,_,_),
+    !elf_absolute_operand_without_relocation(EAHi,1),
+    !elf_absolute_operand_without_relocation(EALo,IndexLo),
+    !riscv_split_immediate_stack_adjustment(EAHi,EALo,_),
+    !riscv_split_immediate_scalar_scale(EAHi,EALo,_),
+    (
+        !code(Dest)
+        ;
+        metadata_function_extent(Dest,_)
     ).
 
 /**
@@ -1417,18 +1720,146 @@ riscv_materialized_address_def(EALo,Reg,Dest):-
     instruction_get_dest_op(EALo,_,Op),
     op_regdirect_contains_reg(Op,Reg).
 
-riscv_split_load_section_end(EAHi,EALo,Dest):-
-    riscv_address_materialization_pair(EAHi,EALo,Dest),
-    loaded_section(Beg,Dest,_),
-    reg_def_use.def_used(EALo,EndReg,EASub,_),
+/**
+A register use that some path reaches without a definition: the value comes
+from the caller. Followed back only for the uses in riscv_checked_use.
+*/
+.decl riscv_checked_use(EA:address,Reg:register)
+
+.decl riscv_undefined_use_at(EA:address,Reg:register,Block:address)
+
+riscv_undefined_use_at(EA,Reg,Block):-
+    riscv_checked_use(EA,Reg),
+    code_in_block(EA,Block),
+    !reg_def_use.block_last_def(EA,_,Reg).
+
+riscv_undefined_use_at(EA,Reg,Previous):-
+    riscv_undefined_use_at(EA,Reg,Block),
+    block_next(Previous,_,Block),
+    !reg_def_use.defined_in_block(Previous,Reg).
+
+.decl riscv_undefined_use(EA:address,Reg:register)
+
+riscv_undefined_use(EA,Reg):-
+    riscv_undefined_use_at(EA,Reg,Block),
     (
-        arch.reg_reg_arithmetic_operation(EASub,_,EndReg,StartReg,-1,0);
-        cmp_reg_to_reg(EASub,EndReg,StartReg)
+        !block_next(_,_,Block)
+        ;
+        function_inference.function_entry_initial(Block)
+    ).
+
+/**
+An address can be the end of one section and the start of the next. The pointer
+that it is compared with tells which one is meant.
+*/
+.decl riscv_boundary_comparison(EAHi:address,EALo:address,Dest:address,EACompare:address,Pointer:register)
+
+riscv_boundary_comparison(EAHi,EALo,Dest,EACompare,Pointer):-
+    (
+        riscv_address_materialization_pair(EAHi,EALo,Dest)
+        ;
+        // Formed from the global pointer, in one instruction. That form always
+        // gets the start of the next section, so it is only reported.
+        riscv_gp_reference(EALo,_,Dest), EAHi = EALo,
+        !arch.memory_access(_,EALo,_,_,_,_,_,_,_)
+        ;
+        // Loaded from its GOT slot: only reported, too.
+        riscv_split_load(EAHi,EALo,_,Slot),
+        riscv_local_got_reference(Slot,Dest)
     ),
-    reg_def_use.def_used(EAStart,StartReg,EASub,_),
-    riscv_materialized_address_def(EAStart,StartReg,Start),
-    Start >= Beg,
-    Start < Dest.
+    loaded_section(_,Dest,_),
+    reg_def_use.def_used(EALo,EndReg,EACompare,_),
+    (
+        arch.reg_reg_arithmetic_operation(EACompare,_,EndReg,Pointer,-1,0);
+        cmp_reg_to_reg(EACompare,EndReg,Pointer)
+    ),
+    EndReg != Pointer.
+
+/**
+The uses of the compared pointer, followed back through copies and constant
+steps to where it was formed. A loop compares the advanced pointer.
+*/
+.decl riscv_cursor_use(EACompare:address,Pointer:register,EA:address,Reg:register)
+
+.decl riscv_cursor_def(EACompare:address,Pointer:register,EA:address,Reg:register)
+
+.decl riscv_cursor_step(EA:address,Reg:register,Source:register)
+
+riscv_cursor_use(EACompare,Pointer,EACompare,Pointer):-
+    riscv_boundary_comparison(_,_,_,EACompare,Pointer).
+
+riscv_cursor_def(EACompare,Pointer,EA,Reg):-
+    riscv_cursor_use(EACompare,Pointer,EAUse,Reg),
+    reg_def_use.def_used(EA,Reg,EAUse,_).
+
+riscv_cursor_step(EA,Reg,Source):-
+    riscv_cursor_def(_,_,EA,Reg),
+    !riscv_materialized_address_def(EA,Reg,_),
+    !arch.narrow_operation(EA),
+    (
+        arch.reg_arithmetic_operation(EA,Reg,Source,1,_)
+        ;
+        arch.move_reg_reg(EA,Reg,Source)
+    ).
+
+riscv_cursor_use(EACompare,Pointer,EA,Source):-
+    riscv_cursor_def(EACompare,Pointer,EA,Reg),
+    riscv_cursor_step(EA,Reg,Source).
+
+/**
+The pointer is not known on every path: another operation forms it, or it is
+live at the start of the function.
+*/
+.decl riscv_unknown_cursor(EACompare:address,Pointer:register)
+
+riscv_unknown_cursor(EACompare,Pointer):-
+    riscv_cursor_def(EACompare,Pointer,EA,Reg),
+    !riscv_materialized_address_def(EA,Reg,_),
+    !riscv_cursor_step(EA,Reg,_).
+
+riscv_checked_use(EA,Reg):-
+    riscv_cursor_use(_,_,EA,Reg).
+
+riscv_unknown_cursor(EACompare,Pointer):-
+    riscv_cursor_use(EACompare,Pointer,EA,Reg),
+    riscv_undefined_use(EA,Reg).
+
+// The pointer was formed inside or outside this section on some path.
+.decl riscv_cursor_origin(EACompare:address,Pointer:register,Beg:address,End:address,Inside:unsigned)
+
+riscv_cursor_origin(EACompare,Pointer,Beg,End,Inside):-
+    riscv_boundary_comparison(_,_,Dest,EACompare,Pointer),
+    loaded_section(Beg,End,_), (End = Dest; Beg = Dest), Beg < End,
+    riscv_cursor_def(EACompare,Pointer,EA,Reg),
+    riscv_materialized_address_def(EA,Reg,Start),
+    (
+        Start >= Beg, Start < End, Inside = 1
+        ;
+        (Start < Beg; Start >= End), Inside = 0
+    ).
+
+.decl riscv_cursor_section(EACompare:address,Pointer:register,Beg:address,End:address)
+
+riscv_cursor_section(EACompare,Pointer,Beg,End):-
+    riscv_cursor_origin(EACompare,Pointer,Beg,End,1),
+    !riscv_cursor_origin(EACompare,Pointer,Beg,End,0),
+    !riscv_unknown_cursor(EACompare,Pointer).
+
+riscv_split_load_section_end(EAHi,EALo,Dest):-
+    riscv_boundary_comparison(EAHi,EALo,Dest,EACompare,Pointer),
+    riscv_address_materialization_pair(EAHi,EALo,_),
+    riscv_cursor_section(EACompare,Pointer,_,Dest).
+
+// Otherwise the address stays the start of the next section, and the site is
+// named in a warning (in C++).
+.decl riscv_unproven_boundary(EAHi:address,EALo:address,Dest:address,EACompare:address)
+.output riscv_unproven_boundary
+
+riscv_unproven_boundary(EAHi,EALo,Dest,EACompare):-
+    riscv_boundary_comparison(EAHi,EALo,Dest,EACompare,Pointer),
+    loaded_section(Dest,_,_),
+    !riscv_split_load_section_end(EAHi,EALo,Dest),
+    !riscv_cursor_section(EACompare,Pointer,Dest,_).
 
 boundary_sym_expr(EALo,Dest,"split-load section end"):-
     riscv_split_load_section_end(_,EALo,Dest).
@@ -2154,6 +2585,17 @@ riscv_split_base_use(EALo,Reg,EAUse):-
     Reg != "ZERO",
     reg_def_use.def_used(EACopy,Reg,EAUse,_).
 
+/**
+A use of a table address, whichever AUIPC pair formed it. Code that looks up an
+entry and later adds the table address may keep it in one register, reload it
+into another one, or form it a second time.
+*/
+.decl riscv_table_base_use(TableStart:address,Reg:register,EAUse:address)
+
+riscv_table_base_use(TableStart,Reg,EAUse):-
+    riscv_split_load(_,EABase,_,TableStart),
+    riscv_split_base_use(EABase,Reg,EAUse).
+
 // Keep the indexed address's definition when register allocation copies it
 // before the load. Only full-width MV/C.MV or ADDI with zero preserves this
 // address; narrowing operations and loads are not copy edges. Each edge
@@ -2224,8 +2666,8 @@ riscv_relative_jump_table_access(EAJump,TableStart,EALoad,RegIndexScaled):-
     ),
     data_access(EALoad,_,_,LoadAddrReg,"NONE",1,0,4),
     reg_def_use.def_used(EALoad,RegTarget,EAAdd,_),
-    arch.reg_reg_arithmetic_operation(EAAdd,RegJump,RegTarget,RegBase,1,0),
-    riscv_split_base_use(EABase,RegBase,EAAdd),
+    arch.reg_reg_arithmetic_operation(EAAdd,RegJump,RegTarget,RegBaseTarget,1,0),
+    riscv_table_base_use(TableStart,RegBaseTarget,EAAdd),
     reg_def_use.def_used(EAAdd,RegJump,EAJump,_),
     reg_jump(EAJump,RegJump),
     code(EAJump).
@@ -2268,8 +2710,8 @@ riscv_relative_jump_table_access(EAJump,TableStart,EALoad,RegIndex):-
     ),
     data_access(EALoad,_,_,LoadAddrReg,"NONE",1,0,4),
     reg_def_use.def_used(EALoad,RegTarget,EAAdd,_),
-    arch.reg_reg_arithmetic_operation(EAAdd,RegJump,RegTarget,RegBase,1,0),
-    riscv_split_base_use(EABase,RegBase,EAAdd),
+    arch.reg_reg_arithmetic_operation(EAAdd,RegJump,RegTarget,RegBaseTarget,1,0),
+    riscv_table_base_use(TableStart,RegBaseTarget,EAAdd),
     reg_def_use.def_used(EAAdd,RegJump,EAJump,_),
     reg_jump(EAJump,RegJump),
     code(EAJump),
@@ -2316,7 +2758,7 @@ riscv_relative_jump_table_access(EAJump,TableStart,EALoad,RegIndex):-
     ),
     data_access(EALoad,_,_,LoadAddrReg,"NONE",1,0,4),
     reg_def_use.def_used(EALoad,RegTarget,EAAdd,_),
-    riscv_split_base_use(EALo,RegBase,EAAdd),
+    riscv_table_base_use(TableStart,RegBase,EAAdd),
     arch.reg_reg_arithmetic_operation(EAAdd,RegJump,RegTarget,RegBase,1,0),
     reg_def_use.def_used(EAAdd,RegJump,EAJump,_),
     reg_jump(EAJump,RegJump),
@@ -2389,6 +2831,445 @@ jump_table_signed(TableStart,1):-
 
 jump_table_start(EAJump,4,TableStart,TableStart,1):-
     riscv_relative_jump_table_base(EAJump,TableStart).
+
+/**
+A table without a recognized bound was followed only after value analysis. Until
+then its switch had a single target, and the code behind the others was analyzed
+as if nothing led there: a table address formed before the outer switch did not
+reach an inner one, whose table then stayed raw. So follow it at once, as far as
+the entries lead into the function of the switch and no other object starts.
+This is done only in a function with another computed jump: the analysis grows
+fast with the targets of a switch in a loop. Only decoded instructions and input facts may end it here: results of value
+analysis would create a negation cycle.
+*/
+.decl riscv_table_boundary(EA:address)
+
+// The low half may be scheduled a few instructions behind the AUIPC. One
+// boundary too many only ends the table as early as before.
+.decl riscv_near_auipc(Reg:register,Page:address,EA:address,Distance:unsigned)
+
+riscv_near_auipc(Reg,Page,EA,1):-
+    riscv_auipc(Hi,Reg,Page), next(Hi,EA).
+
+riscv_near_auipc(Reg,Page,EANext,Distance+1):-
+    riscv_near_auipc(Reg,Page,EA,Distance), Distance < 8,
+    next(EA,EANext).
+
+riscv_table_boundary(Dest):-
+    riscv_near_auipc(Reg,Page,Lo,_),
+    instruction_get_operation(Lo,"ADDI"),
+    arch.reg_arithmetic_operation(Lo,_,Reg,1,Low),
+    Dest = as(as(Page,number)+Low,address).
+
+riscv_table_boundary(EA):-
+    symbol(EA,_,_,_,_,_,_,_,Name),
+    !match("[$][dx].*",Name).
+
+riscv_table_boundary(EA):-
+    loaded_section(EA,_,_).
+
+.decl riscv_table_function(TableStart:address,Beg:address,End:address)
+
+riscv_table_function(TableStart,Beg,End):-
+    riscv_relative_jump_table_base(EAJump,TableStart),
+    metadata_function_extent(Beg,End),
+    Beg <= EAJump, EAJump < End,
+    reg_jump(EAJump,_),
+    reg_jump(Other,OtherReg), OtherReg != "RA",
+    Beg <= Other, Other < End, Other != EAJump.
+
+relative_jump_table_entry_candidate(EA,TableStart,4,TableStart,Dest,1,0):-
+    relative_jump_table_entry_candidate(LastEA,TableStart,4,TableStart,_,1,0),
+    EA = LastEA+4,
+    !riscv_table_boundary(EA),
+    riscv_table_function(TableStart,Beg,End),
+    relative_jump_table_entry_target(EA,TableStart,4,TableStart,Dest,1),
+    Beg <= Dest, Dest < End.
+
+// A bound that holds on every path still ends the table.
+discarded_jump_table_entry(TableStart,TableStart,EA):-
+    riscv_relative_jump_table_base(_,TableStart),
+    !riscv_unbounded_index(TableStart),
+    Last = max End:{riscv_table_index_end(TableStart,End)},
+    relative_jump_table_entry_candidate(EA,TableStart,4,TableStart,_,_,_),
+    EA > Last.
+
+/**
+jump_table_max accepts a bound that holds on one path only, for example the
+narrower one of two checks. The entries behind it stayed numbers. So the table
+goes on up to the bound that holds on every path. If there is none, it goes on
+like a table without a bound, and the switch is named in a warning (in C++).
+*/
+.decl riscv_extended_jump_table_entry(EA:address,TableStart:address,Dest:address)
+
+riscv_extended_jump_table_entry(EA,TableStart,Dest):-
+    relative_jump_table_entry(LastEA,TableStart,4,TableStart,_,1,0),
+    riscv_relative_jump_table_base(EAJump,TableStart),
+    EA = LastEA+4,
+    (
+        riscv_unbounded_index(TableStart)
+        ;
+        riscv_table_index_end(TableStart,End), EA <= End
+    ),
+    !table_stop_symbol(EA),
+    !discarded_jump_table_entry(TableStart,TableStart,EA),
+    next_data_limit(Limit,Next), Limit < EA, Next >= EA+4,
+    relative_jump_table_entry_target(EA,TableStart,4,TableStart,Dest,1),
+    metadata_function_extent(Beg,FunctionEnd),
+    Beg <= EAJump, EAJump < FunctionEnd,
+    Beg <= Dest, Dest < FunctionEnd.
+
+relative_jump_table_entry(EA,TableStart,4,TableStart,Dest,1,0):-
+    riscv_extended_jump_table_entry(EA,TableStart,Dest).
+
+.decl riscv_unproven_jump_table_end(EAJump:address,TableStart:address,EA:address)
+.output riscv_unproven_jump_table_end
+
+riscv_unproven_jump_table_end(EAJump,TableStart,EA):-
+    riscv_unbounded_index(TableStart),
+    riscv_extended_jump_table_entry(EA,TableStart,_),
+    jump_table_max(TableStart,_),
+    Last = max End:{jump_table_max(TableStart,End)},
+    EA > Last,
+    riscv_relative_jump_table_base(EAJump,TableStart).
+
+/**
+Better analysis behind a switch also finds a constant target for more register
+calls. A function pointer can have other targets, so the call keeps its unknown
+one, too.
+*/
+cfg_edge_to_top(Src,"false","call"):-
+    binary_isa("RISCV64"),
+    refined_block_control_instruction(Src,EA),
+    reg_call(EA,_),
+    !direct_call(EA,_),
+    resolved_transfer(EA,_,"call").
+
+/**
+An imported function as one of several targets would look like the only one: a
+rewriter takes the name for the callee. So if another definition of the
+register is unknown, the call gets no target at all.
+*/
+riscv_checked_use(EA,Reg):-
+    reg_call(EA,Reg),
+    !direct_call(EA,_),
+    // An import slot: a load from a fixed address.
+    reg_def_use.def_used(EALoad,Reg,EA,_),
+    riscv_split_load(_,EALoad,_,_),
+    arch.load(EALoad,_,_,Reg,_,_,_,_).
+
+.decl riscv_resolved_call_def(EA:address,EADef:address)
+
+riscv_resolved_call_def(EA,EADef):-
+    reg_call(EA,Reg),
+    resolved_transfer_to_symbol(EA,_,"call"),
+    reg_def_use.def_used(EADef,Reg,EA,_),
+    (
+        value_reg(EADef,Reg,_,"NONE",_,Value,_),
+        code(as(Value,address))
+        ;
+        arch.load(EADef,_,_,Reg,_,_,_,_),
+        data_access_pattern_candidate_refined(Pointer,8,0,EADef),
+        pointer_to_external_symbol(Pointer,_)
+    ).
+
+partly_resolved_call(EA):-
+    binary_isa("RISCV64"),
+    reg_call(EA,Reg),
+    !direct_call(EA,_),
+    resolved_transfer_to_symbol(EA,_,"call"),
+    (
+        reg_def_use.def_used(EADef,Reg,EA,_),
+        !riscv_resolved_call_def(EA,EADef)
+        ;
+        riscv_undefined_use(EA,Reg)
+    ).
+
+/**
+Relative data tables. Clang turns a table of pointers into 32-bit distances
+from the table (`reltable.*`):
+
+    slli  index, index, 2
+    add   address, index, table
+    lw    distance, 0(address)
+    add   pointer, table, distance
+
+No jump follows, so the jump-table rules never see it. The distances survive
+relayout while table and target stay in one section. They break without a
+message when the target is in another one, for example .rodata to .data.rel.ro.
+*/
+.decl riscv_relative_table_access(EALoad:address,EAIndexed:address,IndexReg:register,EASum:address,TableStart:address)
+
+.decl riscv_relative_data_table_access(EALoad:address,EAIndexed:address,IndexReg:register,TableStart:address)
+
+// Any word that is loaded and added to a table address, however it was found:
+// t[i-1], a pointer that walks through the table, an index scaled by Zba.
+.decl riscv_relative_table_read(EALoad:address,EASum:address,TableStart:address)
+
+// The table address at a use, also through a spill. The reaching store of this
+// very reload is known here; it need not survive to the end of its block.
+.decl riscv_relative_data_table_base(EABase:address,Reg:register,EAUse:address)
+
+riscv_relative_data_table_base(EABase,Reg,EAUse):-
+    riscv_split_base_use(EABase,Reg,EAUse).
+
+riscv_relative_data_table_base(EABase,Reg,EAUse):-
+    riscv_split_load(_,EABase,_,_),
+    reg_def_use.def_used(EABase,StoredReg,EAStore,_),
+    arch.store(EAStore,_,StoreIndex,StoredReg,StoreBase,"NONE",_,StorePos),
+    stack_def_use.def_used(EAStore,[StoreBase,StorePos],EAReload,[LoadBase,LoadPos],_),
+    arch.load(EAReload,LoadIndex,_,Reg,LoadBase,"NONE",_,LoadPos),
+    instruction_memory_access_size(EAStore,StoreIndex,8),
+    instruction_memory_access_size(EAReload,LoadIndex,8),
+    reg_def_use.def_used(EAReload,Reg,EAUse,_).
+
+riscv_relative_table_access(EALoad,EAIndexed,IndexReg,EASum,TableStart):-
+    riscv_split_load(_,EABase,_,TableStart),
+    riscv_relative_data_table_base(EABase,BaseReg,EAIndexed),
+    arch.reg_reg_arithmetic_operation(EAIndexed,AddressReg,IndexReg,BaseReg,1,0),
+    IndexReg != BaseReg,
+    reg_def_use.def_used(EAIndexed,AddressReg,EALoad,_),
+    arch.memory_access("LOAD",EALoad,_,_,DistanceReg,AddressReg,"NONE",_,0),
+    (
+        instruction_get_operation(EALoad,"LW");
+        instruction_get_operation(EALoad,"C.LW")
+    ),
+    reg_def_use.def_used(EALoad,DistanceReg,EASum,_),
+    riscv_split_load(_,EASumBase,_,TableStart),
+    riscv_relative_data_table_base(EASumBase,SumBaseReg,EASum),
+    arch.reg_reg_arithmetic_operation(EASum,_,DistanceReg,SumBaseReg,1,0),
+    DistanceReg != SumBaseReg.
+
+riscv_relative_table_read(EALoad,EASum,TableStart):-
+    riscv_split_load(_,EABase,_,TableStart),
+    riscv_relative_data_table_base(EABase,SumBaseReg,EASum),
+    arch.reg_reg_arithmetic_operation(EASum,_,DistanceReg,SumBaseReg,1,0),
+    DistanceReg != SumBaseReg,
+    reg_def_use.def_used(EALoad,DistanceReg,EASum,_),
+    (
+        instruction_get_operation(EALoad,"LW");
+        instruction_get_operation(EALoad,"C.LW")
+    ).
+
+// The same shape followed by a jump is a switch. Its table belongs to the
+// jump-table rules, which also give the jump its targets.
+.decl riscv_relative_table_jump(EASum:address,EAJump:address)
+
+riscv_relative_table_jump(EASum,EAJump):-
+    riscv_relative_table_read(_,EASum,_),
+    reg_def_use.def_used(EASum,Reg,EAJump,_),
+    (reg_jump(EAJump,Reg); reg_call(EAJump,Reg)).
+
+riscv_relative_data_table_access(EALoad,EAIndexed,IndexReg,TableStart):-
+    riscv_relative_table_access(EALoad,EAIndexed,IndexReg,EASum,TableStart),
+    !riscv_relative_table_jump(EASum,_),
+    !jump_table_start(_,_,TableStart,_,_).
+
+// A switch that is visible here but was not recognized there would keep raw
+// entries and have no targets. Never silent (checked in C++).
+.decl riscv_unrecognized_switch(EAJump:address,TableStart:address)
+.output riscv_unrecognized_switch
+
+riscv_unrecognized_switch(EAJump,TableStart):-
+    (
+        riscv_relative_table_read(_,EASum,TableStart),
+        riscv_relative_table_jump(EASum,EAJump)
+        ;
+        riscv_relative_jump_table_base(EAJump,TableStart)
+    ),
+    !riscv_switch_with_entries(EAJump,TableStart).
+
+.decl riscv_switch_with_entries(EAJump:address,TableStart:address)
+
+riscv_switch_with_entries(EAJump,TableStart):-
+    jump_table_start(EAJump,_,TableStart,_,_),
+    relative_jump_table_entry(_,TableStart,_,_,_,_,_).
+
+/**
+The words from the start of the table on that decode as entries, up to the
+start of the next known object. This is what the table may contain, not proof
+of where it ends.
+*/
+.decl riscv_known_object_start(EA:address)
+
+riscv_known_object_start(EA):-
+    defined_symbol(EA,_,_,_,_,_,_,_,Name),
+    !match("[$][dx].*",Name).
+
+riscv_known_object_start(EA):-
+    riscv_split_load(_,_,_,EA).
+
+riscv_known_object_start(EA):-
+    loaded_section(EA,_,_).
+
+riscv_known_object_start(EA):-
+    loaded_section(_,EA,_).
+
+riscv_known_object_start(as(Target,address)):-
+    relocation(_,"RELATIVE",_,Target,_,_,_), Target > 0.
+
+.decl riscv_relative_data_table_word(TableStart:address,EA:address,Dest:address)
+
+riscv_relative_data_table_word(TableStart,TableStart,Dest):-
+    riscv_relative_table_read(_,EASum,TableStart),
+    !riscv_relative_table_jump(EASum,_),
+    !jump_table_start(_,_,TableStart,_,_),
+    data_word(TableStart,4,Distance),
+    Dest = as(as(TableStart,number)+Distance,address),
+    loaded_section(Beg,End,_), Beg <= Dest, Dest < End.
+
+riscv_relative_data_table_word(TableStart,EA,Dest):-
+    riscv_relative_data_table_word(TableStart,Previous,_),
+    EA = Previous+4,
+    !riscv_known_object_start(EA),
+    data_word(EA,4,Distance),
+    Dest = as(as(TableStart,number)+Distance,address),
+    loaded_section(Beg,End,_), Beg <= Dest, Dest < End.
+
+/**
+The proven last entry. Either the symbol of the table gives its size. Or the
+bound of this very index is known, and every word up to it decodes as an entry
+with no other object starting in between. A bound alone is not enough: it may
+be a mere range of the index type and reach into the next object.
+*/
+.decl riscv_relative_data_table_symbol_end(TableStart:address,Last:address)
+
+riscv_relative_data_table_symbol_end(TableStart,TableStart+Size-4):-
+    riscv_relative_data_table_access(_,_,_,TableStart),
+    defined_symbol(TableStart,Size,"OBJECT",_,_,_,_,_,_),
+    Size >= 4, Size % 4 = 0.
+
+/**
+Blocks that the unscaled index reaches without a bound, followed backwards from
+the lookup. The bound is proven only if no such path begins: not at a
+definition of the index, and not at a block without known predecessor. This
+holds for tables of data and of code.
+*/
+.decl riscv_unbounded_index_at(TableStart:address,Reg:register,Block:address)
+
+.decl riscv_unbounded_index(TableStart:address)
+
+.decl riscv_index_scale(TableStart:address,EAScale:address,Source:register)
+
+riscv_index_scale(TableStart,EAScale,Source):-
+    riscv_relative_data_table_access(_,EAIndexed,IndexReg,TableStart),
+    reg_def_use.def_used(EAScale,IndexReg,EAIndexed,_),
+    riscv_scale_index_by_4_source(EAScale,IndexReg,Source).
+
+riscv_index_scale(TableStart,EAScale,Source):-
+    riscv_jump_index_scale(TableStart,_,EAScale,Source).
+
+.decl riscv_jump_index_scale(TableStart:address,EALoad:address,EAScale:address,Source:register)
+
+riscv_jump_index_scale(TableStart,EALoad,EAScale,Source):-
+    riscv_relative_jump_table_access(_,TableStart,EALoad,RegScaled),
+    riscv_jump_table_address_use(EAAddr,RegAddr,EALoad,_),
+    arch.reg_reg_arithmetic_operation(EAAddr,RegAddr,RegScaled,_,1,0),
+    reg_def_use.def_used(EAScale,RegScaled,EAAddr,_),
+    riscv_scale_index_by_4_source(EAScale,RegScaled,Source).
+
+riscv_unbounded_index(TableStart):-
+    riscv_relative_jump_table_access(_,TableStart,EALoad,_),
+    !riscv_jump_index_scale(TableStart,EALoad,_,_).
+
+riscv_unbounded_index_at(TableStart,Source,Block):-
+    riscv_index_scale(TableStart,EAScale,Source),
+    code_in_block(EAScale,Block),
+    !reg_def_use.block_last_def(EAScale,_,Source).
+
+riscv_unbounded_index_at(TableStart,Reg,Previous):-
+    riscv_unbounded_index_at(TableStart,Reg,Block),
+    block_next(Previous,End,Block),
+    !value_reg_limit(End,Block,Reg,_,"MAX"),
+    !reg_def_use.defined_in_block(Previous,Reg).
+
+riscv_unbounded_index(TableStart):-
+    riscv_unbounded_index_at(TableStart,Reg,Block),
+    block_next(Previous,End,Block),
+    !value_reg_limit(End,Block,Reg,_,"MAX"),
+    reg_def_use.defined_in_block(Previous,Reg).
+
+riscv_unbounded_index(TableStart):-
+    riscv_unbounded_index_at(TableStart,_,Block),
+    (
+        !block_next(_,_,Block)
+        ;
+        function_inference.function_entry_initial(Block)
+    ).
+
+// The index is computed in the block of the lookup: only a mask bounds it.
+riscv_unbounded_index(TableStart):-
+    riscv_index_scale(TableStart,EAScale,Source),
+    reg_def_use.block_last_def(EAScale,EADef,Source),
+    !value_reg_limit(EADef,_,Source,_,"MAX").
+
+// Every read of the table must be a recognized lookup.
+riscv_unbounded_index(TableStart):-
+    riscv_relative_table_read(EALoad,EASum,TableStart),
+    !riscv_relative_table_jump(EASum,_),
+    !riscv_relative_data_table_access(EALoad,_,_,TableStart).
+
+riscv_unbounded_index(TableStart):-
+    riscv_relative_data_table_access(_,EAIndexed,IndexReg,TableStart),
+    reg_def_use.def_used(EADef,IndexReg,EAIndexed,_),
+    !riscv_index_scale(TableStart,EADef,_).
+
+.decl riscv_table_index_end(TableStart:address,Last:address)
+
+riscv_table_index_end(TableStart,TableStart+as(Value,unsigned)*4):-
+    !riscv_unbounded_index(TableStart),
+    (
+        riscv_unbounded_index_at(TableStart,Reg,Block),
+        block_next(_,End,Block),
+        value_reg_limit(End,Block,Reg,Value,"MAX")
+        ;
+        riscv_index_scale(TableStart,EAScale,Source),
+        reg_def_use.block_last_def(EAScale,EADef,Source),
+        value_reg_limit(EADef,_,Source,Value,"MAX")
+    ),
+    Value >= 0.
+
+.decl riscv_relative_data_table_end(TableStart:address,Last:address)
+
+riscv_relative_data_table_end(TableStart,Last):-
+    riscv_relative_data_table_symbol_end(TableStart,Last),
+    riscv_relative_data_table_word(TableStart,Last,_).
+
+riscv_relative_data_table_end(TableStart,Last):-
+    !riscv_relative_data_table_symbol_end(TableStart,_),
+    riscv_table_index_end(TableStart,_),
+    Last = max End:{riscv_table_index_end(TableStart,End)},
+    riscv_relative_data_table_word(TableStart,Last,_).
+
+// Only distances into another section break.
+.decl riscv_relative_data_table_crosses(TableStart:address,EA:address)
+
+riscv_relative_data_table_crosses(TableStart,EA):-
+    riscv_relative_data_table_word(TableStart,EA,Dest),
+    loaded_section(Beg,End,_), Beg <= TableStart, TableStart < End,
+    (Dest < Beg; Dest >= End).
+
+.decl riscv_unproven_relative_data_table(TableStart:address,EALoad:address,EA:address)
+.output riscv_unproven_relative_data_table
+
+riscv_unproven_relative_data_table(TableStart,EALoad,EA):-
+    riscv_relative_data_table_crosses(TableStart,EA),
+    !riscv_relative_data_table_end(TableStart,_),
+    riscv_relative_table_read(EALoad,_,TableStart).
+
+symbol_minus_symbol_candidate(EA,4,TableStart,Dest,1,0):-
+    riscv_relative_data_table_end(TableStart,Last),
+    riscv_relative_data_table_crosses(TableStart,EA), EA <= Last,
+    riscv_relative_data_table_word(TableStart,EA,Dest).
+
+// Without proof of the end the lift is refused. The override guesses, and names
+// the table in a warning (checked in C++). Either way only the words that point
+// into another section are relocated. The others are right as they are, and a
+// number behind the table that decodes into its own section stays a number.
+symbol_minus_symbol_candidate(EA,4,TableStart,Dest,1,0):-
+    option("allow-ambiguous-data-pointers"),
+    riscv_unproven_relative_data_table(TableStart,_,EA),
+    riscv_relative_data_table_word(TableStart,EA,Dest).
 
 /**
 RV64 medlow code commonly uses 32-bit absolute code-address tables:

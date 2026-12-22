@@ -41,6 +41,12 @@ void checkRiscvPageCopies(AnalysisPassResult &Result, gtirb::Module &Module,
                          souffle::SouffleProgram &Program);
 void checkRiscvOutsideGuesses(AnalysisPassResult &Result, gtirb::Module &Module,
                             souffle::SouffleProgram &Program);
+void checkRiscvAmbiguousAbsolutes(AnalysisPassResult &Result, souffle::SouffleProgram &Program,
+                                  bool AllowAmbiguousDataPointers);
+
+void checkRiscvRelativeDataTables(AnalysisPassResult &Result, souffle::SouffleProgram &Program,
+                                  bool AllowAmbiguousDataPointers);
+
 void checkRiscvSpilledAuipcEscapes(AnalysisPassResult &Result,
                                    souffle::SouffleProgram &Program);
 void materializeRiscvPages(gtirb::Context &Context, gtirb::Module &Module,

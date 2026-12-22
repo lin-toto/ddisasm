@@ -237,6 +237,15 @@ resolved_transfer_to_symbol(EA,Function, "branch"):-
     symbol(_,_,_,_,_,SectIndex,_,_,Function),
     SectIndex = 0.
 
+/**
+A call with a known target that names an external symbol, and with others that
+are unknown. It must not look like a call to that symbol: its only edge goes to
+the unknown target. Architecture files define it.
+*/
+.decl partly_resolved_call(EA:address)
+
+partly_resolved_call(0):- false.
+
 //////////////////////////////////////////////////////////////////////////////
 // edge creation
 
@@ -287,7 +296,8 @@ cfg_edge(Src,Dest,Conditional,Indirect,Type):-
         Type = "call",
         Indirect = "false"
         ;
-        resolved_transfer(EA,Dest,Type), Indirect = "true"
+        resolved_transfer(EA,Dest,Type), Indirect = "true",
+        !partly_resolved_call(EA)
     ),
     refined_block(Dest),
     (
@@ -331,6 +341,7 @@ cfg_edge_to_symbol(Src,Symbol,Conditional,"false",EdgeType):-
 cfg_edge_to_symbol(Src,Symbol,Conditional,"true",EdgeType):-
     refined_block_control_instruction(Src,EA),
     resolved_transfer_to_symbol(EA,Symbol,EdgeType),
+    !partly_resolved_call(EA),
     (
         !arch.conditional(EA,_),Conditional = "false";
         arch.conditional(EA,_),Conditional = "true"
@@ -359,6 +370,10 @@ cfg_edge_to_top(Src,"false","call"):-
     ),
     !resolved_transfer(EA,_,"call"),
     !resolved_transfer_to_symbol(EA,_,"call").
+
+cfg_edge_to_top(Src,"false","call"):-
+    refined_block_control_instruction(Src,EA),
+    partly_resolved_call(EA).
 
 // a return to top if no other return exists
 cfg_edge_to_top(Src,Conditional,"return"):-
