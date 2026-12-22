@@ -92,11 +92,19 @@ block_next(Block,EA,Dest):-
     block_last_instruction(Block,EA),
     jump_table_target(EA,Dest).
 
-// Path created by exception handling.
+// Path created by exception handling. A call-site range also covers branches,
+// returns and calls such as __stack_chk_fail, none of which can unwind.
 block_next(Block,EA,Block2):-
     lsda_callsite_addresses(Beg,End, Block2),
     block_last_instruction(Block,EA),
     EA >= Beg, EA < End,
+    (
+        arch.call(EA,_)
+        ;
+        arch.delay_slot(CallEA,EA),
+        arch.call(CallEA,_)
+    ),
+    !no_return_call_refined(EA),
     block(Block2).
 
 
