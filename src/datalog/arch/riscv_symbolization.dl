@@ -2418,6 +2418,52 @@ jump_table_start(EAJump,4,TableStart,TableStart,1):-
     riscv_relative_jump_table_base(EAJump,TableStart).
 
 /**
+A table without a recognized bound was followed only after value analysis. Until
+then its switch had a single target, and the code behind the others was analyzed
+as if nothing led there: a table address formed before the outer switch did not
+reach an inner one, whose table then stayed raw. So follow it at once, as far as
+the entries lead into the function of the switch and no other object starts.
+Only decoded instructions and input facts may end it here: results of value
+analysis would create a negation cycle.
+*/
+.decl riscv_table_boundary(EA:address)
+
+riscv_table_boundary(Dest):-
+    riscv_auipc(Hi,Reg,Page), next(Hi,Lo),
+    instruction_get_operation(Lo,"ADDI"),
+    arch.reg_arithmetic_operation(Lo,_,Reg,1,Low),
+    Dest = as(as(Page,number)+Low,address).
+
+riscv_table_boundary(EA):-
+    symbol(EA,_,_,_,_,_,_,_,Name),
+    !match("[$][dx].*",Name).
+
+riscv_table_boundary(EA):-
+    loaded_section(EA,_,_).
+
+.decl riscv_table_function(TableStart:address,Beg:address,End:address)
+
+riscv_table_function(TableStart,Beg,End):-
+    riscv_relative_jump_table_base(EAJump,TableStart),
+    metadata_function_extent(Beg,End),
+    Beg <= EAJump, EAJump < End.
+
+relative_jump_table_entry_candidate(EA,TableStart,4,TableStart,Dest,1,0):-
+    relative_jump_table_entry_candidate(LastEA,TableStart,4,TableStart,_,1,0),
+    EA = LastEA+4,
+    !riscv_table_boundary(EA),
+    riscv_table_function(TableStart,Beg,End),
+    relative_jump_table_entry_target(EA,TableStart,4,TableStart,Dest,1),
+    Beg <= Dest, Dest < End.
+
+// A proven bound still ends the table.
+discarded_jump_table_entry(TableStart,TableStart,EA):-
+    riscv_relative_jump_table_base(_,TableStart),
+    Last = max End:{jump_table_max(TableStart,End)},
+    relative_jump_table_entry_candidate(EA,TableStart,4,TableStart,_,_,_),
+    EA > Last.
+
+/**
 Relative data tables. Clang turns a table of pointers into 32-bit distances
 from the table (`reltable.*`):
 
