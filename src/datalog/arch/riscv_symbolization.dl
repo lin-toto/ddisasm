@@ -1542,6 +1542,11 @@ riscv_materialized_address_def(EALo,Reg,Dest):-
     instruction_get_dest_op(EALo,_,Op),
     op_regdirect_contains_reg(Op,Reg).
 
+riscv_materialized_address_def(EA,Reg,Dest):-
+    riscv_gp_reference(EA,_,Dest),
+    !arch.memory_access(_,EA,_,_,_,_,_,_,_),
+    reg_def_use.def(EA,Reg).
+
 /**
 A register use that some path reaches without a definition: the value comes
 from the caller. Followed back only for the uses in riscv_checked_use.
