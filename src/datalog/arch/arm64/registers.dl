@@ -36,6 +36,8 @@ general_purpose_reg(Reg64):-
 
 register_size_bytes("WSP", 4).
 register_size_bytes("SP", 8).
+register_size_bytes("WZR", 4).
+register_size_bytes("XZR", 8).
 
 // Native Capstone names scalar SIMD/FP load destinations by their actual
 // width. They need access sizes too, without making them tracked GPRs.
