@@ -2741,6 +2741,57 @@ riscv_unproven_jump_table_end(EAJump,TableStart,EA):-
     EA > Last,
     riscv_relative_jump_table_base(EAJump,TableStart).
 
+/**
+Better analysis behind a switch also finds a constant target for more register
+calls. A function pointer can have other targets, so the call keeps its unknown
+one, too.
+*/
+cfg_edge_to_top(Src,"false","call"):-
+    binary_isa("RISCV64"),
+    refined_block_control_instruction(Src,EA),
+    reg_call(EA,_),
+    !direct_call(EA,_),
+    resolved_transfer(EA,_,"call").
+
+/**
+An imported function as one of several targets would look like the only one: a
+rewriter takes the name for the callee. So if another definition of the
+register is unknown, the call gets no target at all.
+*/
+riscv_checked_use(EA,Reg):-
+    reg_call(EA,Reg),
+    !direct_call(EA,_),
+    // An import slot: a load from a fixed address.
+    reg_def_use.def_used(EALoad,Reg,EA,_),
+    riscv_split_load(_,EALoad,_,_),
+    arch.load(EALoad,_,_,Reg,_,_,_,_).
+
+.decl riscv_resolved_call_def(EA:address,EADef:address)
+
+riscv_resolved_call_def(EA,EADef):-
+    reg_call(EA,Reg),
+    resolved_transfer_to_symbol(EA,_,"call"),
+    reg_def_use.def_used(EADef,Reg,EA,_),
+    (
+        value_reg(EADef,Reg,_,"NONE",_,Value,_),
+        code(as(Value,address))
+        ;
+        arch.load(EADef,_,_,Reg,_,_,_,_),
+        data_access_pattern_candidate_refined(Pointer,8,0,EADef),
+        pointer_to_external_symbol(Pointer,_)
+    ).
+
+partly_resolved_call(EA):-
+    binary_isa("RISCV64"),
+    reg_call(EA,Reg),
+    !direct_call(EA,_),
+    resolved_transfer_to_symbol(EA,_,"call"),
+    (
+        reg_def_use.def_used(EADef,Reg,EA,_),
+        !riscv_resolved_call_def(EA,EADef)
+        ;
+        riscv_undefined_use(EA,Reg)
+    ).
 
 /**
 Relative data tables. Clang turns a table of pointers into 32-bit distances
