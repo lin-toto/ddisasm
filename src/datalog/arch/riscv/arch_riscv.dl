@@ -142,6 +142,15 @@ data_access_size(Operation,as(Reg,register),Size):-
     data_access_size_operation(Operation,Size),
     op_regdirect(_,Reg).
 
+// On RV64 these write the sign-extended low word.
+narrow_operation(EA):-
+    binary_isa("RISCV64"),
+    instruction_get_operation(EA,Operation),
+    (
+        Operation = "ADDIW"; Operation = "C.ADDIW"; Operation = "SEXT.W";
+        Operation = "SLLIW"; Operation = "SRLIW"; Operation = "SRAIW"
+    ).
+
 is_nop(EA):-
     instruction_get_operation(EA,"NOP").
 

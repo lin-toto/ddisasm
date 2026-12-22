@@ -235,9 +235,19 @@ move(EA):-
 
 .decl is_nop(EA:address)
 
+/**
+The instruction computes only the low part of its register and extends the
+result, e.g. RISC-V `sext.w` (`addiw rd,rd,0`) or AArch64 `add w0,w0,#0`. It
+changes the register even if the low part stays the same.
+*/
+.decl narrow_operation(EA:address)
+
+narrow_operation(0):- false.
+
 // Reg = Reg is effectively a nop, and may be used as padding.
 is_nop(EA):-
-    reg_arithmetic_operation(EA,Reg,Reg,1,0).
+    reg_arithmetic_operation(EA,Reg,Reg,1,0),
+    !narrow_operation(EA).
 
 /**
 Returns
