@@ -42,10 +42,13 @@ class RiscvTrailingAlignmentTest(unittest.TestCase):
         return [line.split("\t") for line in source.read_text().splitlines()
                 if line.strip()]
 
-    def _lift(self, binary, destination):
+    # The jump target of case 16 is loaded from a word that stays a number: named, and refused without the override.
+    LIFT_OPTIONS = {16: ["--allow-ambiguous-data-pointers"]}
+
+    def _lift(self, binary, destination, options=()):
         debug = destination.with_suffix(".debug")
         self._run(["ddisasm", str(binary), "--ir", str(destination),
-                   "--debug-dir", str(debug), "-j", "1"], "lift")
+                   "--debug-dir", str(debug), "-j", "1", *options], "lift")
         return gtirb.IR.load_protobuf(destination).modules[0], debug
 
     def _check_gap(self, module, debug, begin, end, expected):
@@ -115,7 +118,8 @@ class RiscvTrailingAlignmentTest(unittest.TestCase):
             if case == 12:
                 compiler.append("-Wl,--emit-relocs")
             self._run([*compiler, str(FIXTURE), "-o", str(binary)], "compile")
-            original, debug = self._lift(binary, root / "original.gtirb")
+            options = self.LIFT_OPTIONS.get(case, ())
+            original, debug = self._lift(binary, root / "original.gtirb", options)
             next_symbol = next(original.symbols_named("after_gap"))
             end = (next_symbol.value if next_symbol.referent is None else
                    next_symbol.referent.address +
@@ -136,7 +140,7 @@ class RiscvTrailingAlignmentTest(unittest.TestCase):
             shutil.copyfile(binary, stripped)
             self._run(["riscv64-linux-gnu-strip", "--strip-all", str(stripped)], "strip")
             stripped_module, stripped_debug = self._lift(
-                stripped, root / "stripped.gtirb")
+                stripped, root / "stripped.gtirb", options)
             # Assertions carry addresses observed before stripping as audit
             # expectations. They are never supplied to DDisasm as decisions.
             self.assertFalse(any(stripped_module.symbols_named("after_gap")))
