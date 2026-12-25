@@ -79,7 +79,8 @@ riscv_spill_guess_reload(Hi):-
 .decl riscv_spill_guessed(Hi:address)
 .output riscv_spill_guessed
 riscv_spill_guessed(Hi):-
-    option("riscv-spill-guess"), riscv_spill_cert_seed(Hi,_,_,_,_),
+    option("riscv-spill-guess"), !option("riscv-spill-materialize"),
+    riscv_spill_cert_seed(Hi,_,_,_,_),
     !riscv_spill_certified(Hi), riscv_spill_guess_reload(Hi),
     riscv_spill_lo(Hi,_,_,_), !riscv_spill_guess_refusal(Hi,_,_).
 .decl riscv_spill_accepted(Hi:address)

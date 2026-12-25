@@ -155,8 +155,8 @@ int main(int argc, char **argv)
         "riscv-spill-guess-sha256", po::value<std::string>(),
         "Guess spilled AUIPC pairing only for the input with this SHA-256 digest.")(
         "riscv-spill-materialize-sha256", po::value<std::string>(),
-        "Also materialize the original page of each AUIPC that is still refused, "
-        "only for the input with this SHA-256 digest (implies the pairing guess).")(
+        "Materialize the original page of each AUIPC that is refused, or whose uses do not all "
+        "follow it on a straight line; only for the input with this SHA-256 digest.")(
         "allow-ambiguous-data-pointers",
         "Allow legacy guesses for ELF data words without pointer relocation evidence; "
         "warn about affected objects. Prefer PIE or a link with --emit-relocs.")(

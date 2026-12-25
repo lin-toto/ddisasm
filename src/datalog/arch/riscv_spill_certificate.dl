@@ -893,6 +893,10 @@ riscv_spill_cert_fail(Hi,EA,"escaped frame address may reach the spill slot"):-
 .decl riscv_spill_certified(Hi:address)
 .output riscv_spill_certified
 riscv_spill_certified(Hi):-
+    // Page materialization takes every spilled page instead of pairing it.
+    riscv_spill_complete(Hi), !option("riscv-spill-materialize").
+.decl riscv_spill_complete(Hi:address)
+riscv_spill_complete(Hi):-
     riscv_spill_cert_seed(Hi,_,_,_,_), riscv_spill_tracked_slot(Hi,_),
     !riscv_spill_cert_fail(Hi,_,_).
 
