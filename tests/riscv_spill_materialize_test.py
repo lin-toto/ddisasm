@@ -103,6 +103,41 @@ def source(shape, change=lambda s: s):
     return change(HEAD + body + TAIL + extra + DATA)
 
 
+# .data ends before the page here, so the displacement 0 of the recoloured slot's
+# other pointer would complete an address behind the target section.
+FOREIGN = source("recoloured_slot").replace("pad: .zero 72\n", "")
+SETJMP = """.text
+save: .cfi_startproc
+sd ra,0(a0)
+sd sp,8(a0)
+sd s1,16(a0)
+li a0,0
+ret
+.cfi_endproc
+restore: .cfi_startproc
+ld ra,0(a0)
+ld sp,8(a0)
+ld s1,16(a0)
+mv a0,a1
+ret
+.cfi_endproc
+.data
+buffer: .zero 24
+"""
+LSDA = """.data
+.p2align 3
+personality: .dword _start
+.section .gcc_except_table,"a",@progbits
+.Llsda: .byte 0xff,0xff,0x01
+.uleb128 .Lcse-.Lcsb
+.Lcsb: .uleb128 .Lbeg-check
+.uleb128 .Lend-.Lbeg
+.uleb128 pad_in-check
+.uleb128 0
+.Lcse:
+"""
+
+
 class SpillMaterializeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -121,8 +156,8 @@ class SpillMaterializeTests(unittest.TestCase):
     def run_binary(self, binary):
         return subprocess.run([QEMU, str(binary)], capture_output=True, timeout=60).returncode
 
-    def lift(self, root, binary, flag="--riscv-spill-materialize-sha256", key=None):
-        args = [DDISASM, str(binary), "--ir", str(root / "out.gtirb"), "-j", "1"]
+    def lift(self, root, binary, flag="--riscv-spill-materialize-sha256", key=None, extra=()):
+        args = [DDISASM, str(binary), "--ir", str(root / "out.gtirb"), "-j", "1", *extra]
         if flag:
             args += [flag, key or hashlib.sha256(binary.read_bytes()).hexdigest()]
         return subprocess.run(args, capture_output=True, text=True)
@@ -273,11 +308,126 @@ class SpillMaterializeTests(unittest.TestCase):
                     self.assertNotEqual(p.returncode, 0, p.stderr)
                     self.assertIn("copied AUIPC page", p.stderr)
 
-    def test_cross_section_ignored_low_refuses(self):
-        self.refused(source("recoloured_slot").replace(
-            "sb zero,0(t5)", "sb zero,-8(t5)").replace(
-            "pad: .zero 72", "pad: .zero 0"),
-            "ignored low completes an address outside the target section")
+    def moved_right(self, text):
+        """Lift with the opt-in, insert the consumer's ADDI, move code and data, run."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = self.link(root, "bin", text)
+            self.assertEqual(self.run_binary(binary), 0)
+            p = self.lift(root, binary)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(p.stderr.count("materialized RISC-V AUIPC page"), 1, p.stderr)
+            self.assertEqual(self.run_binary(self.relinked(root, insert_addi=True)), 0)
+            return p.stderr
+
+    # A linked AUIPC has one displacement. Once the target is certain, an access
+    # that adds another one reads another value (yyjson, lz4: a recoloured slot).
+    def test_foreign_access_outside_the_target_section(self):
+        log = self.moved_right(FOREIGN)
+        self.assertRegex(log, r"ignored 0x[0-9a-f]+->0x[0-9a-f]+; replaces:.* target certain by 0x")
+
+    def test_foreign_access_needs_a_certain_target(self):
+        # The low half sits behind a branch: its block is not the AUIPC's.
+        self.refused(FOREIGN.replace("lo_first:", "beqz sp,1f\nlo_first:")
+                     .replace("addi a0,sp,24", "1: addi a0,sp,24", 1),
+                     "ignored low completes an address outside the target section")
+
+    def test_written_register_does_not_make_the_target_certain(self):
+        # The access in the AUIPC's block reads another pointer in the same register.
+        self.refused(FOREIGN.replace("lo_first: ld s1,%pcrel_lo(.Lhi)(a0)",
+                                     "la a0,other\nld zero,-8(a0)\nld s1,24(sp)\nbeqz sp,1f\n"
+                                     "1: ld s1,%pcrel_lo(.Lhi)(s1)"),
+                     "ignored low completes an address outside the target section")
+
+    # Only hand-written code can reach a second object from the same page, with a
+    # number as its displacement. It goes wrong when the two sections move apart.
+    def second_use(self, reload, strip):
+        text = source("call_argument").replace(".Lhi: auipc", "hi:\n.Lhi: auipc").replace(
+            "mv s2,a0\n", "mv s2,a0\n" + reload) + '.section .sdata,"aw",@progbits\n.zero 40\nsecond: .dword 7\n'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            draft = self.link(root, "draft", text.replace("SECOND", "0"))
+            names = {n: int(a, 16) for a, _, n in map(str.split, subprocess.run(
+                ["riscv64-linux-gnu-nm", str(draft)], check=True, capture_output=True, text=True).stdout.splitlines())}
+            page = names["hi"] + ((names["target"] - names["hi"] + 0x800) & ~0xfff)
+            binary = self.link(root, "bin", text.replace("SECOND", str(names["second"] - page)))
+            if strip:
+                subprocess.run(["riscv64-linux-gnu-strip", str(binary)], check=True)
+            self.assertEqual(self.run_binary(binary), 0)
+            p = self.lift(root, binary)
+            self.assertNotEqual(p.returncode, 0, p.stderr)
+            self.assertIn("a second use of the page completes an address outside the target section", p.stderr)
+
+    def test_second_use_of_the_only_value(self):
+        self.second_use("ld t1,24(sp)\nld zero,SECOND(t1)\n", strip=True)
+
+    def test_second_use_of_a_named_address(self):
+        # The flow through "or" is not followed; the symbol gives the second use away.
+        self.second_use("ld t1,24(sp)\nor t1,t1,zero\nsd t1,24(sp)\nld t1,24(sp)\nld zero,SECOND(t1)\n", strip=False)
+
+    # Uses that the walks do not see. Pairing left their low halves numeric; the
+    # materialized register is right in all of them.
+    RELOAD = "ld a0,24(sp)\ncall user\n"
+
+    def test_use_behind_an_unknown_jump(self):
+        for jump in ("lla t1,1f\naddi t1,t1,4\naddi t1,t1,-4\njr t1\n1: ", "lla ra,1f\nret\n1: "):
+            with self.subTest(jump=jump):
+                self.moved_right(source("call_argument").replace(self.RELOAD, jump + self.RELOAD))
+
+    # The page never leaves its register. DDisasm sees one low half; the other one is behind the jump.
+    STAYS = HEAD.replace("sd a0,24(sp)\n", "") + "lla ra,1f\nret\n1: ld s2,%pcrel_lo(.Lhi)(a0)\n" + TAIL + DATA + \
+        ".bss\n.p2align 3\nfar: .zero 65536\n"  # away from the image end, see SOURCE_COPY
+
+    def test_page_that_stays_in_its_register(self):
+        self.moved_right(self.STAYS)
+
+    def test_first_object_of_a_section(self):
+        # Its address is the end of .data, too. The page keeps the symbol that the pair would have.
+        self.moved_right(self.STAYS.replace("ld s1,%pcrel_lo(.Lhi)(a0)", "addi s1,a0,%pcrel_lo(.Lhi)\nld s1,0(s1)")
+                         .replace("ld s2,%pcrel_lo(.Lhi)(a0)", "addi s2,a0,%pcrel_lo(.Lhi)\nld s2,0(s2)")
+                         .replace(f"target: .dword {MAGIC}\nother: .zero 16\n",
+                                  f'other: .zero 16\n.section .sdata,"aw",@progbits\n.globl target\ntarget: .dword {MAGIC}\n'))
+
+    def test_page_with_its_life_in_sight_is_paired(self):
+        # Both readers follow on the straight line, and the register is written there again.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = self.link(root, "bin", self.STAYS.replace(
+                "lla ra,1f\nret\n1: ld s2,%pcrel_lo(.Lhi)(a0)\n", "ld s2,%pcrel_lo(.Lhi)(a0)\nli a0,0\n"))
+            p = self.lift(root, binary)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertNotIn("materialized RISC-V AUIPC page", p.stderr)
+
+    def test_use_after_the_second_return_of_setjmp(self):
+        # The walks see only the zero in the slot; "restore" comes back with the page in it.
+        self.moved_right(source("call_argument").replace(
+            self.RELOAD,
+            "ld t1,24(sp)\nsd t1,16(sp)\nsd zero,24(sp)\nli t1,0\nla a0,buffer\nla t0,save\njalr t0\nbnez a0,2f\n"
+            "ld t1,16(sp)\nsd t1,24(sp)\nli t1,0\nla a0,buffer\nli a1,1\ncall restore\n1: j 1b\n2: "
+            + self.RELOAD) + SETJMP)
+
+    def test_page_in_a_register_that_a_callee_reads(self):
+        # clang fastcc passes arguments in t3, too.
+        self.moved_right(source("call_argument").replace(
+            self.RELOAD, "ld t3,24(sp)\nsd zero,24(sp)\ncall user\n").replace(
+            "callee_low: ld a0,%pcrel_lo(.Lhi)(a0)", "callee_low: ld a0,%pcrel_lo(.Lhi)(t3)"))
+
+    def test_landing_pad(self):
+        # The page is reloaded in an exception landing pad. No unwinder runs here: check the lift.
+        text = source("call_argument").replace(
+            "check:\n.cfi_startproc\n", "check:\n.cfi_startproc\n.cfi_personality 0x9b,personality\n.cfi_lsda 0x1b,.Llsda\n").replace(
+            self.RELOAD + "mv s2,a0\n",
+            "ld a0,24(sp)\n.Lbeg: call user\n.Lend: mv s2,a0\nj 1f\npad_in: ld t1,24(sp)\n"
+            "pad_low: ld s2,%pcrel_lo(.Lhi)(t1)\n1:\n") + LSDA
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = self.link(root, "bin", text)
+            p = self.lift(root, binary, extra=["--allow-ambiguous-data-pointers"])
+            self.assertEqual(p.returncode, 0, p.stderr)
+            low = next(l.split()[0] for l in subprocess.run(
+                ["riscv64-linux-gnu-nm", str(binary)], check=True, capture_output=True, text=True).stdout.splitlines()
+                if l.endswith(" pad_low"))
+            self.assertRegex(p.stderr, rf"materialized RISC-V AUIPC page .* lows[ 0-9a-fx]* 0x{int(low, 16):x}[ ;]")
 
     def test_wrong_digest(self):
         with tempfile.TemporaryDirectory() as directory:
