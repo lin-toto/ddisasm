@@ -2412,6 +2412,7 @@ void materializeRiscvPages(gtirb::Context &Context, gtirb::Module &Module,
         std::set<uint64_t> Members;
         std::map<uint64_t, uint64_t> Ignored;
         std::set<std::string> Reasons;
+        std::set<uint64_t> Certain;
     };
     std::map<uint64_t, Plan> Plans;
     auto *PlanRows = Program.getRelation("riscv_mat_plan");
@@ -2452,6 +2453,13 @@ void materializeRiscvPages(gtirb::Context &Context, gtirb::Module &Module,
         uint64_t High, Low, Dest;
         Row >> High >> Low >> Dest;
         Plans[High].Ignored[Low] = Dest;
+    }
+    for(auto &Row : *Program.getRelation("riscv_mat_certain"))
+    {
+        uint64_t High, Low, Dest;
+        Row >> High >> Low >> Dest;
+        if(auto It = Plans.find(High); It != Plans.end())
+            It->second.Certain.insert(Low);
     }
     for(const char *Name : {"riscv_spilled_auipc_escape", "riscv_unresolved_pcrel_reference"})
     {
@@ -2550,6 +2558,20 @@ void materializeRiscvPages(gtirb::Context &Context, gtirb::Module &Module,
         return;
     }
 
+    // A page whose pair names the target keeps the pair's symbol.
+    std::map<uint64_t, gtirb::SymAddrConst> Paired;
+    for(auto &Row : *Program.getRelation("riscv_mat_pair"))
+    {
+        uint64_t High;
+        Row >> High;
+        auto Site = Sites.find(High);
+        if(!Plans.count(High) || Site == Sites.end())
+            continue;
+        if(auto *Expr = std::get_if<gtirb::SymAddrConst>(
+               Site->second.Interval->getSymbolicExpression(Site->second.Offset)))
+            Paired.emplace(High, *Expr);
+    }
+
     // Strip every expression on a planned AUIPC and every LO anchored at one.
     auto *Sizes = Module.getAuxData<gtirb::schema::SymbolicExpressionSizes>();
     std::set<std::pair<gtirb::ByteInterval *, uint64_t>> Stripped;
@@ -2580,7 +2602,14 @@ void materializeRiscvPages(gtirb::Context &Context, gtirb::Module &Module,
         uint64_t TargetAddr = P.Dest;
         int64_t Addend = 0;
         gtirb::SymAttributeSet Attributes{gtirb::SymAttribute::PCREL, gtirb::SymAttribute::HI};
-        if(auto Got = GotSymbols.find(High); Got != GotSymbols.end())
+        if(auto Pair = Paired.find(High); Pair != Paired.end())
+        {
+            Symbol = Pair->second.Sym;
+            Attributes = Pair->second.Attributes;
+            if(!Attributes.count(gtirb::SymAttribute::GOT))
+                Addend = Pair->second.Offset + static_cast<int64_t>(P.Page - P.Dest);
+        }
+        else if(auto Got = GotSymbols.find(High); Got != GotSymbols.end())
         {
             // %got_pcrel_hi(symbol): the consumer adds page - slot after the ADDI.
             std::vector<gtirb::Symbol *> Named;
@@ -2661,6 +2690,8 @@ void materializeRiscvPages(gtirb::Context &Context, gtirb::Module &Module,
         Warning << "; replaces:";
         for(auto &Reason : P.Reasons)
             Warning << " " << Reason << ";";
+        if(!P.Certain.empty())
+            Warning << " target certain by 0x" << *P.Certain.begin() << ";";
         Result.Warnings.push_back(Warning.str());
     }
     Module.addAuxData<gtirb::schema::RiscvMaterializedPcrelPages>(std::move(Exported));
@@ -2803,12 +2834,14 @@ void performSanityChecks(AnalysisPassResult &Result, souffle::SouffleProgram &Pr
     {
         using Pair = std::pair<uint64_t, uint64_t>;
         std::map<Pair, std::set<std::pair<uint64_t, std::string>>> Escapes;
+        auto Materialized = riscvMaterializedHighs(Program);
         for(auto &Output : *Overrides)
         {
             uint64_t High, Low, Address;
             std::string Reason;
             Output >> High >> Low >> Address >> Reason;
-            Escapes[{High, Low}].emplace(Address, Reason);
+            if(!Materialized.count(High)) // its register holds the relocated page wherever it goes
+                Escapes[{High, Low}].emplace(Address, Reason);
         }
         for(const auto &[Endpoints, Sites] : Escapes)
         {
