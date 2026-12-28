@@ -57,7 +57,7 @@ def assemble_snippet(
         yield binary_path
 
 
-def disassemble_to_gtirb(target: str) -> gtirb.Module:
+def disassemble_to_gtirb(target: str, extra_args=()) -> gtirb.Module:
     """
     Disassemble a binary and return the loaded GTIRB module
     """
@@ -72,6 +72,7 @@ def disassemble_to_gtirb(target: str) -> gtirb.Module:
             "1",
             # Needed so stack_def_use.def_used is is available.
             "--with-souffle-relations",
+            *extra_args,
         ]
         subprocess.run(cmd, timeout=60, check=True)
 

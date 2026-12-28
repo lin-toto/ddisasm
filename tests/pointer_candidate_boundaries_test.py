@@ -55,7 +55,11 @@ class PointerCandidateBoundariesTest(unittest.TestCase):
                         check=True,
                     )
                     module = disassemble(
-                        binary, extra_args=["--with-souffle-relations"]
+                        binary,
+                        extra_args=[
+                            "--with-souffle-relations",
+                            "--allow-ambiguous-data-pointers",
+                        ],
                     ).ir().modules[0]
 
                 boundaries = set()

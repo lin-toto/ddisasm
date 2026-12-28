@@ -82,7 +82,11 @@ class BssPointerArrayTest(unittest.TestCase):
                 check=True,
             )
             return disassemble(
-                binary, extra_args=["--with-souffle-relations"]
+                binary,
+                extra_args=[
+                    "--with-souffle-relations",
+                    "--allow-ambiguous-data-pointers",
+                ],
             ).ir().modules[0]
 
     def assert_pointer(self, module, slot_offset, target_offset):

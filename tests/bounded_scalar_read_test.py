@@ -47,7 +47,9 @@ destination:
             subprocess.run(['gcc', '-no-pie', '-Wl,-Tdata=0x500000',
                             str(source), '-o', str(binary)],
                            check=True, capture_output=True)
-            module = snippets.disassemble_to_gtirb(str(binary))
+            module = snippets.disassemble_to_gtirb(
+                str(binary), extra_args=["--allow-ambiguous-data-pointers"]
+            )
         table = next(module.symbols_named('scalar_table')).referent.address
         main = next(module.symbols_named('main')).referent
         access = list(GtirbInstructionDecoder(module.isa).get_instructions(main))[2].address
