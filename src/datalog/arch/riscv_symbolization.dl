@@ -918,6 +918,31 @@ riscv_spilled_auipc_escape(Hi,Lo,"low half linked to a certified spilled AUIPC l
 riscv_spilled_auipc_escape(Hi,Lo,"low half of a certified spilled AUIPC carries a second expression"):-
     riscv_spill_lo_conflict(Hi,Lo).
 
+// A register copy of an AUIPC page can have low halves that no rule above pairs
+// with the AUIPC. C++ refuses the lift if such a low half stays numeric while the
+// AUIPC gets a symbol. A move that is a symbolized low half itself produces an
+// address, not a copy. Nothing here feeds back into symbolization.
+.decl riscv_page_copy(Hi:address,Def:address,Reg:register)
+riscv_page_copy(Hi,Copy,Dst):-
+    riscv_auipc(Hi,Src,_), reg_def_use.def_used(Hi,Src,Copy,_),
+    riscv_page_move(Copy,Dst,Src), !symbolic_operand_attribute(Copy,_,"LO").
+riscv_page_copy(Hi,Copy,Dst):-
+    riscv_page_copy(Hi,Def,Src), reg_def_use.def_used(Def,Src,Copy,_),
+    riscv_page_move(Copy,Dst,Src), !symbolic_operand_attribute(Copy,_,"LO").
+.decl riscv_page_move(EA:address,Dst:register,Src:register)
+riscv_page_move(EA,Dst,Src):-
+    arch.move_reg_reg(EA,Dst,Src), Dst != "ZERO", Dst != Src.
+riscv_page_move(EA,Dst,Src):-
+    instruction_get_operation(EA,"ADDI"),
+    arch.reg_arithmetic_operation(EA,Dst,Src,1,0), Dst != "ZERO", Dst != Src.
+.decl riscv_page_copy_low(Hi:address,Lo:address)
+.output riscv_page_copy_low
+riscv_page_copy_low(Hi,Lo):-
+    riscv_page_copy(Hi,Def,Reg), reg_def_use.def_used(Def,Reg,Lo,_),
+    (arch.memory_access(_,Lo,_,_,_,Reg,"NONE",_,_);
+     arch.reg_arithmetic_operation(Lo,_,Reg,1,_);
+     instruction_get_operation(Lo,"JALR"), instruction_get_op(Lo,1,Op), op_regdirect_contains_reg(Op,Reg)).
+
 .decl riscv_absolute_split_load(EAHi:address,EALo:address,IndexLo:operand_index,Dest:address)
 
 .decl riscv_symbolic_absolute_split_load(EAHi:address,EALo:address,IndexLo:operand_index,Dest:address)
