@@ -153,10 +153,12 @@ int main(int argc, char **argv)
         "allow-ambiguous-data-pointers",
         "Allow legacy guesses for ELF data words without pointer relocation evidence; "
         "warn about affected objects. Prefer PIE or a link with --emit-relocs.")(
-        "enable-riscv-jump-table-a",
-        "Ignore stale mapping and out-of-section symbols in RISC-V jump tables (rule A).")(
-        "enable-riscv-jump-table-d1",
-        "Allow interior labels in bounded RISC-V jump tables (rule D1).")(
+        "riscv-tables-ignore-stray-symbols",
+        "Do not end a RISC-V relative jump table at a mapping symbol ($d, $x) or at a symbol whose "
+        "value lies outside its own section.")(
+        "riscv-tables-trust-bounds",
+        "Do not end a RISC-V relative jump table before the bound of its index, whatever symbol or "
+        "data reference points into it. Wrong if the bound is larger than the table.")(
         "riscv-materialize-pages",
         "Relocate the page of a RISC-V AUIPC as a whole if DDisasm does not see all of its uses "
         "next to it. Only for rewriters that read the AuxData table riscvMaterializedPcrelPages.")(
@@ -298,7 +300,7 @@ int main(int argc, char **argv)
     AnalysisPipeline Pipeline;
     Pipeline.addListener(std::make_shared<DDisasmPipelineListener>());
     std::vector<std::string> RiscvOptions;
-    for(const char* Option : {"enable-riscv-jump-table-a", "enable-riscv-jump-table-d1",
+    for(const char* Option : {"riscv-tables-ignore-stray-symbols", "riscv-tables-trust-bounds",
                               "riscv-materialize-pages"})
     {
         if(vm.count(Option))

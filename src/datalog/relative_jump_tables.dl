@@ -27,15 +27,18 @@ This module deals exclusively with detecting jump tables with relative addresses
 // A symbol stops the propagation of a relative jump table, because a separate
 // data object at an entry boundary usually means the table ends there.
 // Clang leaves stale LOCAL mapping symbols in .eh_frame whose values point
-// below their own section (into .eh_frame_hdr / .rodata), and those must not
-// cut a table.  Ignore mapping symbols and symbols whose value is outside the
-// section they name; only for RISC-V, where this layout occurs.
+// below their own section (into .eh_frame_hdr / .rodata), and those cut tables,
+// too. --riscv-tables-ignore-stray-symbols ignores mapping symbols and symbols whose
+// value is outside the section they name; only for RISC-V, where this layout
+// occurs.
 .decl table_stop_symbol(EA:address)
 
+// --riscv-tables-trust-bounds: symbols and data references inside a table with a
+// bound are labels, not its end.
 .decl riscv_bounded_table_labels()
 riscv_bounded_table_labels():-
     riscv_isa(),
-    option("enable-riscv-jump-table-d1").
+    option("riscv-tables-trust-bounds").
 
 .decl symbol_outside_section(EA:address,Index:unsigned)
 symbol_outside_section(EA,Index):-
@@ -50,7 +53,7 @@ symbol_outside_section(EA,Index):-
 ignored_table_symbol(EA):-
     symbol(EA,_,_,_,_,_,_,_,Name),
     riscv_isa(),
-    option("enable-riscv-jump-table-a"),
+    option("riscv-tables-ignore-stray-symbols"),
     (
         avoid_symbols(Name)
         ;

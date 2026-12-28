@@ -32,11 +32,16 @@ Ddisasm accepts the following options:
 `--ignore-errors`
 :   Return success even if there are disassembly errors.
 
-`--enable-riscv-jump-table-a`
-:   Ignore mapping and out-of-section symbols as boundaries in RISC-V relative jump tables. The default treats these symbols as boundaries.
+`--riscv-tables-ignore-stray-symbols`
+:   Do not end a RISC-V relative jump table at a mapping symbol (`$d`, `$x`) or at a symbol whose value lies outside its
+    own section. By default every symbol ends a table. Clang leaves such symbols in tables; the entries behind them then
+    stay numbers.
 
-`--enable-riscv-jump-table-d1`
-:   Allow interior symbols and separate data references in RISC-V relative jump tables whose index bound is proven. The default treats them as boundaries. The two flags operate independently.
+`--riscv-tables-trust-bounds`
+:   Do not end a RISC-V relative jump table before the bound of its index, even if a symbol or another data reference
+    points into it. By default both end a table. This is wrong if the program checks the index against more than the
+    table holds: numbers behind the table are then taken for entries. Use it only for a program where DDisasm cuts a
+    table short, and check the result. The two options do not depend on each other.
 
 `--allow-ambiguous-data-pointers`
 :   Guess where DDisasm otherwise stops with an error. In an ELF program, a data word without a relocation can be a pointer
@@ -60,7 +65,7 @@ Ddisasm accepts the following options:
       section plus an offset, so the layout inside the section must not change.
 
 `--riscv-materialize-pages`
-::   Relocate the page that a RISC-V AUIPC writes as a whole, unless DDisasm sees all uses of the page right behind the
+:   Relocate the page that a RISC-V AUIPC writes as a whole, unless DDisasm sees all uses of the page right behind the
     AUIPC. Without the option, DDisasm refuses a program that spills or copies such a page in a way that it cannot
     prove; with it, most of these programs can be rewritten. Use it only with a rewriter that appends the missing
     ADDI, such as Teapot: see [RISC-V: relocated pages instead of pairs](../DEVELOPMENT_DOCS/RiscvMaterializedPages.md).

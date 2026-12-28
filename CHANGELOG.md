@@ -280,7 +280,7 @@ RISC-V:
 * `--riscv-materialize-pages` relocates such pages as a whole. The rewriter must append an ADDI.
 * Constants that equal an address, tables of 32-bit distances, switch tables without a proved bound and addresses at the
   end of a section are proved, refused or named in a warning. `sext.w` is not padding (AArch64: `add wN,wN,#0`).
-* `--enable-riscv-jump-table-a` and `--enable-riscv-jump-table-d1` read more relative jump tables.
+* `--riscv-tables-ignore-stray-symbols` and `--riscv-tables-trust-bounds` read more relative jump tables.
 
 Live registers:
 
