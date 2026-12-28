@@ -157,6 +157,9 @@ int main(int argc, char **argv)
         "Ignore stale mapping and out-of-section symbols in RISC-V jump tables (rule A).")(
         "enable-riscv-jump-table-d1",
         "Allow interior labels in bounded RISC-V jump tables (rule D1).")(
+        "riscv-materialize-pages",
+        "Relocate the page of a RISC-V AUIPC as a whole if DDisasm does not see all of its uses "
+        "next to it. Only for rewriters that read the AuxData table riscvMaterializedPcrelPages.")(
         "relocation-complete-data",
         "Assert all movable pointers carry retained relocations; in ordinary ET_EXEC data "
         "sections keep unrelocated candidate words numeric. Excludes literal-address "
@@ -294,16 +297,17 @@ int main(int argc, char **argv)
 
     AnalysisPipeline Pipeline;
     Pipeline.addListener(std::make_shared<DDisasmPipelineListener>());
-    std::vector<std::string> RiscvJumpTableOptions;
-    for(const char* Option : {"enable-riscv-jump-table-a", "enable-riscv-jump-table-d1"})
+    std::vector<std::string> RiscvOptions;
+    for(const char* Option : {"enable-riscv-jump-table-a", "enable-riscv-jump-table-d1",
+                              "riscv-materialize-pages"})
     {
         if(vm.count(Option))
-            RiscvJumpTableOptions.emplace_back(Option);
+            RiscvOptions.emplace_back(Option);
     }
     Pipeline.push<DisassemblyPass>(vm.count("self-diagnose") != 0, vm.count("ignore-errors") != 0,
                                    vm.count("no-cfi-directives") != 0,
                                    vm.count("allow-ambiguous-data-pointers") != 0,
-                                   vm.count("relocation-complete-data") != 0, RiscvJumpTableOptions);
+                                   vm.count("relocation-complete-data") != 0, RiscvOptions);
 
     if(vm.count("skip-function-analysis") == 0)
     {

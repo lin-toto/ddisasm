@@ -49,6 +49,8 @@ void checkRiscvRelativeDataTables(AnalysisPassResult &Result, souffle::SoufflePr
 
 void checkRiscvSpilledAuipcEscapes(AnalysisPassResult &Result,
                                    souffle::SouffleProgram &Program);
+void materializeRiscvPages(gtirb::Context &Context, gtirb::Module &Module,
+                           souffle::SouffleProgram &Program, AnalysisPassResult &Result);
 void performSanityChecks(AnalysisPassResult &Result, souffle::SouffleProgram &Program,
                          bool selfDiagnose, bool ignoreErrors);
 

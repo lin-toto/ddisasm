@@ -1966,19 +1966,40 @@ void buildRiscvSpilledPcrelAnchors(gtirb::Module &Module, souffle::SouffleProgra
     }
 }
 
+// AUIPCs whose page --riscv-materialize-pages relocates as a whole.
+std::set<uint64_t> riscvMaterializedHighs(souffle::SouffleProgram &Program)
+{
+    std::set<uint64_t> Highs;
+    if(auto *Plan = Program.getRelation("riscv_mat_plan"))
+    {
+        for(auto &Output : *Plan)
+        {
+            uint64_t High;
+            Output >> High;
+            Highs.insert(High);
+        }
+    }
+    return Highs;
+}
+
 void buildRiscvUnresolvedPcrelReferences(gtirb::Module &Module, souffle::SouffleProgram &Program)
 {
     Module.removeAuxData<gtirb::schema::RiscvUnresolvedPcrelReferences>();
     if(auto UnresolvedPcrel = Program.getRelation("riscv_unresolved_pcrel_reference"))
     {
         gtirb::schema::RiscvUnresolvedPcrelReferences::Type References;
+        auto Materialized = riscvMaterializedHighs(Program);
         for(auto &Output : *UnresolvedPcrel)
         {
             uint64_t High, Low;
             std::string Reason;
             Output >> High >> Low >> Reason;
-            References.emplace_back(High, Low, Reason);
+            if(!Materialized.count(High))
+                References.emplace_back(High, Low, Reason);
         }
+        // A consumer that does not insert the ADDI must still refuse these.
+        for(uint64_t High : Materialized)
+            References.emplace_back(High, High, "materialized page");
         Module.addAuxData<gtirb::schema::RiscvUnresolvedPcrelReferences>(std::move(References));
     }
 }
@@ -2317,14 +2338,30 @@ void checkRiscvRelativeDataTables(AnalysisPassResult &Result, souffle::SoufflePr
 void checkRiscvSpilledAuipcEscapes(AnalysisPassResult &Result,
                                    souffle::SouffleProgram &Program)
 {
+    if(auto *Refusals = Program.getRelation("riscv_mat_refusal"))
+    {
+        for(auto &Output : *Refusals)
+        {
+            uint64_t High;
+            std::string Reason;
+            Output >> High >> Reason;
+            std::stringstream Error;
+            Error << "refusing RISC-V page materialization at 0x" << std::hex << High << ": "
+                  << Reason << ".";
+            Result.Errors.push_back(Error.str());
+        }
+    }
     auto *Escapes = Program.getRelation("riscv_spilled_auipc_escape");
     if(!Escapes || Escapes->size() == 0)
         return;
+    auto Materialized = riscvMaterializedHighs(Program);
     for(auto &Output : *Escapes)
     {
         uint64_t High, Low;
         std::string Reason;
         Output >> High >> Low >> Reason;
+        if(Materialized.count(High))
+            continue;
         std::stringstream Error;
         Error << "refusing RISC-V lift: AUIPC at 0x" << std::hex << High
               << " reaches the data access at 0x" << Low
@@ -2334,6 +2371,307 @@ void checkRiscvSpilledAuipcEscapes(AnalysisPassResult &Result,
     }
 }
 
+// Page materialization (riscv_materialized_pages.dl). Give each planned
+// AUIPC "%pcrel_hi(B+(Page-B))", where B starts the block holding the target,
+// make every low half anchored at it numeric, and export the AUIPC so the
+// rewriter appends "addi rd,rd,%pcrel_lo". Refuse instead of mixing a numeric
+// low half with a paired one.
+void materializeRiscvPages(gtirb::Context &Context, gtirb::Module &Module,
+                           souffle::SouffleProgram &Program, AnalysisPassResult &Result)
+{
+    struct Plan
+    {
+        uint64_t Page = 0, Dest = 0;
+        unsigned Tier = 0;
+        std::set<uint64_t> Members;
+        std::map<uint64_t, uint64_t> Ignored;
+        std::set<std::string> Reasons;
+        std::set<uint64_t> Certain;
+    };
+    std::map<uint64_t, Plan> Plans;
+    auto *PlanRows = Program.getRelation("riscv_mat_plan");
+    if(!PlanRows || PlanRows->size() == 0)
+        return;
+    for(auto &Row : *PlanRows)
+    {
+        uint64_t High, Tier;
+        Plan P;
+        Row >> High >> P.Page >> P.Dest >> Tier;
+        P.Tier = static_cast<unsigned>(Tier);
+        Plans[High] = P;
+    }
+    std::map<uint64_t, std::pair<std::string, int64_t>> GotSymbols;
+    std::map<uint64_t, uint64_t> GotLocal;
+    for(auto &Row : *Program.getRelation("riscv_mat_got"))
+    {
+        uint64_t High;
+        std::string Name;
+        int64_t Addend;
+        Row >> High >> Name >> Addend;
+        GotSymbols[High] = {Name, Addend};
+    }
+    for(auto &Row : *Program.getRelation("riscv_mat_got_local"))
+    {
+        uint64_t High, Target;
+        Row >> High >> Target;
+        GotLocal[High] = Target;
+    }
+    for(auto &Row : *Program.getRelation("riscv_mat_member"))
+    {
+        uint64_t High, Low;
+        Row >> High >> Low;
+        Plans[High].Members.insert(Low);
+    }
+    for(auto &Row : *Program.getRelation("riscv_mat_ignored"))
+    {
+        uint64_t High, Low, Dest;
+        Row >> High >> Low >> Dest;
+        Plans[High].Ignored[Low] = Dest;
+    }
+    for(auto &Row : *Program.getRelation("riscv_mat_certain"))
+    {
+        uint64_t High, Low, Dest;
+        Row >> High >> Low >> Dest;
+        if(auto It = Plans.find(High); It != Plans.end())
+            It->second.Certain.insert(Low);
+    }
+    for(const char *Name : {"riscv_spilled_auipc_escape", "riscv_unresolved_pcrel_reference"})
+    {
+        for(auto &Row : *Program.getRelation(Name))
+        {
+            uint64_t High, Low;
+            std::string Reason;
+            Row >> High >> Low >> Reason;
+            if(auto It = Plans.find(High); It != Plans.end())
+                It->second.Reasons.insert(Reason);
+        }
+    }
+    for(auto &Row : *Program.getRelation("riscv_legacy_numeric_code_conflict"))
+    {
+        uint64_t High;
+        Row >> High;
+        if(auto It = Plans.find(High); It != Plans.end())
+            It->second.Reasons.insert("unproved legacy relocation");
+    }
+
+    // Every code expression, keyed by address, and every LO keyed by its anchor.
+    struct Site
+    {
+        gtirb::ByteInterval *Interval;
+        uint64_t Offset; // interval offset (address in LowsByAnchor)
+    };
+    std::multimap<uint64_t, Site> Sites;
+    std::multimap<uint64_t, Site> LowsByAnchor;
+    for(auto &Interval : Module.byte_intervals())
+    {
+        auto Base = Interval.getAddress();
+        if(!Base || !Interval.getSection()
+           || !Interval.getSection()->isFlagSet(gtirb::SectionFlag::Executable))
+            continue;
+        for(auto Element : Interval.symbolic_expressions())
+        {
+            uint64_t EA = static_cast<uint64_t>(*Base) + Element.getOffset();
+            const auto &Expression = Element.getSymbolicExpression();
+            Sites.emplace(EA, Site{&Interval, Element.getOffset()});
+            if(const auto *Low = std::get_if<gtirb::SymAddrConst>(&Expression);
+               Low && Low->Attributes.count(gtirb::SymAttribute::LO) && Low->Sym->getAddress())
+                LowsByAnchor.emplace(static_cast<uint64_t>(*Low->Sym->getAddress()),
+                                     Site{&Interval, EA});
+        }
+    }
+    auto SitesIn = [&](uint64_t EA) {
+        return std::make_pair(Sites.lower_bound(EA), Sites.lower_bound(EA + 4));
+    };
+
+    std::vector<std::string> Refusals;
+    for(auto &[High, P] : Plans)
+    {
+        auto Refuse = [&, High = High](const std::string &Why) {
+            std::stringstream Error;
+            Error << "refusing RISC-V page materialization at 0x" << std::hex << High << ": "
+                  << Why << ".";
+            Refusals.push_back(Error.str());
+        };
+        auto Lows = LowsByAnchor.equal_range(High);
+        for(auto It = Lows.first; It != Lows.second; ++It)
+        {
+            if(!P.Members.count(It->second.Offset))
+            {
+                std::stringstream Why;
+                Why << "paired low half at 0x" << std::hex << It->second.Offset
+                    << " completes another address";
+                Refuse(Why.str());
+            }
+        }
+        for(uint64_t Low : P.Members)
+        {
+            // RV expressions start at the instruction (a low may be compressed).
+            auto [Begin, End] = Sites.equal_range(Low);
+            for(auto It = Begin; It != End; ++It)
+            {
+                const auto *Expr = std::get_if<gtirb::SymAddrConst>(
+                    It->second.Interval->getSymbolicExpression(It->second.Offset));
+                auto Anchor = Expr && Expr->Sym->getAddress()
+                                  ? static_cast<uint64_t>(*Expr->Sym->getAddress())
+                                  : 0;
+                if(!Expr || !Expr->Attributes.count(gtirb::SymAttribute::LO)
+                   || !Plans.count(Anchor))
+                {
+                    std::stringstream Why;
+                    Why << "low half at 0x" << std::hex << Low << " keeps an expression";
+                    if(Expr)
+                        Why << " of " << Expr->Sym->getName() << " at 0x" << Anchor;
+                    Refuse(Why.str());
+                }
+            }
+        }
+    }
+    if(!Refusals.empty())
+    {
+        Result.Errors.insert(Result.Errors.end(), Refusals.begin(), Refusals.end());
+        return;
+    }
+
+    // A page whose pair names the target keeps the pair's symbol.
+    std::map<uint64_t, gtirb::SymAddrConst> Paired;
+    for(auto &Row : *Program.getRelation("riscv_mat_pair"))
+    {
+        uint64_t High;
+        Row >> High;
+        auto Site = Sites.find(High);
+        if(!Plans.count(High) || Site == Sites.end())
+            continue;
+        if(auto *Expr = std::get_if<gtirb::SymAddrConst>(
+               Site->second.Interval->getSymbolicExpression(Site->second.Offset)))
+            Paired.emplace(High, *Expr);
+    }
+
+    // Strip every expression on a planned AUIPC and every LO anchored at one.
+    auto *Sizes = Module.getAuxData<gtirb::schema::SymbolicExpressionSizes>();
+    std::set<std::pair<gtirb::ByteInterval *, uint64_t>> Stripped;
+    for(auto &[High, P] : Plans)
+    {
+        auto Lows = LowsByAnchor.equal_range(High);
+        for(auto It = Lows.first; It != Lows.second; ++It)
+        {
+            auto Base = static_cast<uint64_t>(*It->second.Interval->getAddress());
+            Stripped.emplace(It->second.Interval, It->second.Offset - Base);
+        }
+        auto [Begin, End] = SitesIn(High);
+        for(auto S = Begin; S != End; ++S)
+            Stripped.emplace(S->second.Interval, S->second.Offset);
+    }
+    for(auto [Interval, Offset] : Stripped)
+    {
+        Interval->removeSymbolicExpression(Offset);
+        if(Sizes)
+            Sizes->erase(gtirb::Offset(Interval->getUUID(), Offset));
+    }
+    gtirb::schema::RiscvMaterializedPcrelPages::Type Exported;
+    auto *Anchors = Module.getAuxData<gtirb::schema::RiscvDataflowPcrelAnchors>();
+    for(auto &[High, P] : Plans)
+    {
+        auto Code = Module.findCodeBlocksOn(gtirb::Addr(High));
+        gtirb::Symbol *Symbol = nullptr;
+        uint64_t TargetAddr = P.Dest;
+        int64_t Addend = 0;
+        gtirb::SymAttributeSet Attributes{gtirb::SymAttribute::PCREL, gtirb::SymAttribute::HI};
+        if(auto Pair = Paired.find(High); Pair != Paired.end())
+        {
+            Symbol = Pair->second.Sym;
+            Attributes = Pair->second.Attributes;
+            if(!Attributes.count(gtirb::SymAttribute::GOT))
+                Addend = Pair->second.Offset + static_cast<int64_t>(P.Page - P.Dest);
+        }
+        else if(auto Got = GotSymbols.find(High); Got != GotSymbols.end())
+        {
+            // %got_pcrel_hi(symbol): the consumer adds page - slot after the ADDI.
+            std::vector<gtirb::Symbol *> Named;
+            // GTIRB names drop the symbol version that the relocation fact keeps.
+            for(auto &Candidate : Module.findSymbols(stripSymbolVersion(Got->second.first)))
+                Named.push_back(&Candidate);
+            Symbol = Named.size() == 1 && Got->second.second == 0 ? Named.front() : nullptr;
+            Attributes = {gtirb::SymAttribute::GOT};
+        }
+        else if(auto Local = GotLocal.find(High); Local != GotLocal.end())
+        {
+            for(auto &Candidate : Module.findSymbols(gtirb::Addr(Local->second)))
+                if(!Candidate.getAtEnd() && !Symbol)
+                    Symbol = &Candidate;
+            Attributes = {gtirb::SymAttribute::GOT};
+        }
+        else
+        {
+            // The block holding the target keeps its bytes verbatim.
+            gtirb::DataBlock *DataTarget = nullptr;
+            gtirb::CodeBlock *CodeTarget = nullptr;
+            for(auto &Block : Module.findDataBlocksOn(gtirb::Addr(P.Dest)))
+                DataTarget = &Block;
+            for(auto &Block : Module.findCodeBlocksAt(gtirb::Addr(P.Dest)))
+                CodeTarget = &Block;
+            if(DataTarget || CodeTarget)
+            {
+                TargetAddr =
+                    CodeTarget ? P.Dest : static_cast<uint64_t>(*DataTarget->getAddress());
+                for(auto &Candidate :
+                    CodeTarget ? Module.findSymbols(*CodeTarget) : Module.findSymbols(*DataTarget))
+                    if(!Candidate.getAtEnd() && !Symbol)
+                        Symbol = &Candidate;
+                if(!Symbol)
+                {
+                    std::stringstream Name;
+                    Name << ".L_rvmat_" << std::hex << TargetAddr;
+                    Symbol = CodeTarget ? Module.addSymbol(Context, CodeTarget, Name.str())
+                                        : Module.addSymbol(Context, DataTarget, Name.str());
+                }
+                Addend = static_cast<int64_t>(P.Page - TargetAddr);
+            }
+        }
+        if(!Symbol || Code.empty())
+        {
+            std::stringstream Error;
+            Error << "refusing RISC-V page materialization at 0x" << std::hex << High
+                  << ": no unique symbol names target 0x" << P.Dest << ".";
+            Result.Errors.push_back(Error.str());
+            return;
+        }
+        auto &Block = *Code.begin();
+        auto *Interval = Block.getByteInterval();
+        uint64_t Offset = High - static_cast<uint64_t>(*Interval->getAddress());
+        Interval->addSymbolicExpression<gtirb::SymAddrConst>(Offset, Addend, Symbol, Attributes);
+        if(Sizes)
+            (*Sizes)[gtirb::Offset(Interval->getUUID(), Offset)] = 4;
+        if(Anchors)
+            Anchors->erase(High);
+        Exported[High] = P.Dest;
+
+        std::stringstream Warning;
+        // For a GOT page, print the page's offset from the slot the consumer adds back.
+        if(Attributes.count(gtirb::SymAttribute::GOT))
+            Addend = static_cast<int64_t>(P.Page - P.Dest);
+        Warning << "materialized RISC-V AUIPC page at 0x" << std::hex << High << ": target 0x"
+                << P.Dest << " (tier " << std::dec << P.Tier << "), page 0x" << std::hex << P.Page
+                << " = " << Symbol->getName() << (Attributes.count(gtirb::SymAttribute::GOT) ? "@GOT" : "")
+                << (Addend < 0 ? "-0x" : "+0x") << (Addend < 0 ? -Addend : Addend) << "; lows";
+        for(uint64_t Low : P.Members)
+            Warning << " 0x" << Low;
+        if(!P.Ignored.empty())
+        {
+            Warning << "; ignored";
+            for(auto [Low, Dest] : P.Ignored)
+                Warning << " 0x" << Low << "->0x" << Dest;
+        }
+        Warning << "; replaces:";
+        for(auto &Reason : P.Reasons)
+            Warning << " " << Reason << ";";
+        if(!P.Certain.empty())
+            Warning << " target certain by 0x" << *P.Certain.begin() << ";";
+        Result.Warnings.push_back(Warning.str());
+    }
+    Module.addAuxData<gtirb::schema::RiscvMaterializedPcrelPages>(std::move(Exported));
+}
+
+// Inspect the final emission, after materialization has replaced any paired HI.
 // The register that holds a copy of the page gets a new value with the AUIPC; a
 // numeric low half would add the old displacement to it.
 void checkRiscvPageCopies(AnalysisPassResult &Result, gtirb::Module &Module,
@@ -2342,6 +2680,7 @@ void checkRiscvPageCopies(AnalysisPassResult &Result, gtirb::Module &Module,
     auto *Rows = Program.getRelation("riscv_page_copy_low");
     if(!Rows)
         return;
+    auto Materialized = riscvMaterializedHighs(Program);
     auto ExpressionAt = [&](uint64_t EA) -> const gtirb::SymbolicExpression * {
         for(auto &Interval : Module.findByteIntervalsOn(gtirb::Addr(EA)))
             if(auto *E = Interval.getSymbolicExpression(EA - static_cast<uint64_t>(*Interval.getAddress())))
@@ -2352,7 +2691,7 @@ void checkRiscvPageCopies(AnalysisPassResult &Result, gtirb::Module &Module,
     {
         uint64_t High, Low;
         Row >> High >> Low;
-        if(ExpressionAt(Low))
+        if(Materialized.count(High) || ExpressionAt(Low))
             continue;
         auto *E = ExpressionAt(High);
         auto *H = E ? std::get_if<gtirb::SymAddrConst>(E) : nullptr;
@@ -2473,12 +2812,14 @@ void performSanityChecks(AnalysisPassResult &Result, souffle::SouffleProgram &Pr
     {
         using Pair = std::pair<uint64_t, uint64_t>;
         std::map<Pair, std::set<std::pair<uint64_t, std::string>>> Escapes;
+        auto Materialized = riscvMaterializedHighs(Program);
         for(auto &Output : *Overrides)
         {
             uint64_t High, Low, Address;
             std::string Reason;
             Output >> High >> Low >> Address >> Reason;
-            Escapes[{High, Low}].emplace(Address, Reason);
+            if(!Materialized.count(High)) // its register holds the relocated page wherever it goes
+                Escapes[{High, Low}].emplace(Address, Reason);
         }
         for(const auto &[Endpoints, Sites] : Escapes)
         {
@@ -2495,10 +2836,13 @@ void performSanityChecks(AnalysisPassResult &Result, souffle::SouffleProgram &Pr
     // This is a relocation safety conflict, not an optional sanity warning.
     if(auto Conflicts = Program.getRelation("riscv_legacy_numeric_code_conflict"))
     {
+        auto Materialized = riscvMaterializedHighs(Program);
         for(auto &Output : *Conflicts)
         {
             uint64_t High, Low, Address;
             Output >> High >> Low >> Address;
+            if(Materialized.count(High))
+                continue;
             std::stringstream Error;
             Error << "unproved RISC-V legacy relocation at 0x" << std::hex << High
                   << " -> 0x" << Low << " (numeric operand 0x" << Address << ")"
@@ -2584,11 +2928,14 @@ void performSanityChecks(AnalysisPassResult &Result, souffle::SouffleProgram &Pr
 
     if(auto UnresolvedPcrel = Program.getRelation("riscv_unresolved_pcrel_reference"))
     {
+        auto Materialized = riscvMaterializedHighs(Program);
         for(auto &Output : *UnresolvedPcrel)
         {
             uint64_t High, Low;
             std::string Reason;
             Output >> High >> Low >> Reason;
+            if(Materialized.count(High))
+                continue;
             std::stringstream WarnMsg;
             WarnMsg << "unresolved RISC-V AUIPC pair at 0x" << std::hex << High
                     << " -> 0x" << Low << " (" << Reason << "). "

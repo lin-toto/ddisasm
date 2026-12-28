@@ -275,6 +275,11 @@ RISC-V:
   thread-local references, jump tables. `DDISASM_RISCV_32` and `DDISASM_RISCV_64` select the word sizes to build.
 * An address pair that cannot be proved is an error or a warning. The AuxData tables `riscvUnresolvedPcrelReferences`,
   `riscvSpilledPcrelAnchors` and `riscvRelocationBackedPcrelAnchors` tell rewriters and gtirb-pprinter what is known.
+* An AUIPC page that is spilled is paired only with a proof that every reader is known. A page that is copied is refused
+  if a use behind the copy would keep its number.
+* `--riscv-materialize-pages` relocates such pages as a whole. The rewriter must append an ADDI.
+* Constants that equal an address, tables of 32-bit distances, switch tables without a proved bound and addresses at the
+  end of a section are proved, refused or named in a warning. `sext.w` is not padding (AArch64: `add wN,wN,#0`).
 * `--enable-riscv-jump-table-a` and `--enable-riscv-jump-table-d1` read more relative jump tables.
 
 Live registers:

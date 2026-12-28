@@ -31,10 +31,10 @@ public:
     DisassemblyPass(bool SelfDiagnose = false, bool IgnoreErrors = false,
                     bool NoCfiDirectives = false, bool AllowAmbiguousDataPointers = false,
                     bool RelocationCompleteData = false,
-                    const std::vector<std::string>& RiscvJumpTableOptions = {})
+                    const std::vector<std::string>& RiscvOptions = {})
         : SelfDiagnose(SelfDiagnose), IgnoreErrors(IgnoreErrors), NoCfiDirectives(NoCfiDirectives),
           AllowAmbiguousDataPointers(AllowAmbiguousDataPointers),
-          RelocationCompleteData(RelocationCompleteData), RiscvJumpTableOptions(RiscvJumpTableOptions)
+          RelocationCompleteData(RelocationCompleteData), RiscvOptions(RiscvOptions)
     {
     }
 
@@ -80,7 +80,7 @@ private:
     bool NoCfiDirectives = false;
     bool AllowAmbiguousDataPointers = false;
     bool RelocationCompleteData = false;
-    std::vector<std::string> RiscvJumpTableOptions;
+    std::vector<std::string> RiscvOptions;
 
     static std::map<Target, Factory>& loaders();
 };

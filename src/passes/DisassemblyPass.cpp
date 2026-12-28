@@ -72,7 +72,7 @@ void DisassemblyPass::loadImpl(AnalysisPassResult& Result, const gtirb::Context&
 
     if(Program)
     {
-        auto Options = RiscvJumpTableOptions;
+        auto Options = RiscvOptions;
         if(NoCfiDirectives)
         {
             Options.push_back("no-cfi-directives");
@@ -104,6 +104,7 @@ void DisassemblyPass::transformImpl(AnalysisPassResult& Result, gtirb::Context& 
         return;
 
     disassembleModule(Context, Module, *Program, SelfDiagnose, PlainWords);
+    materializeRiscvPages(Context, Module, *Program, Result);
     checkRiscvOutsideGuesses(Result, Module, *Program);
     checkRiscvPageCopies(Result, Module, *Program);
     performSanityChecks(Result, *Program, SelfDiagnose, IgnoreErrors);

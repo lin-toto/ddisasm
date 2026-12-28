@@ -75,6 +75,7 @@ void registerAuxDataTypes()
     gtirb::AuxDataContainer::registerAuxDataType<RiscvUnresolvedPcrelReferences>();
     gtirb::AuxDataContainer::registerAuxDataType<RiscvRetainedPcrelAnchors>();
     gtirb::AuxDataContainer::registerAuxDataType<RiscvDataflowPcrelAnchors>();
+    gtirb::AuxDataContainer::registerAuxDataType<RiscvMaterializedPcrelPages>();
     gtirb::AuxDataContainer::registerAuxDataType<PeLoadConfig>();
     gtirb::AuxDataContainer::registerAuxDataType<PeImportedSymbols>();
     gtirb::AuxDataContainer::registerAuxDataType<PeExportedSymbols>();

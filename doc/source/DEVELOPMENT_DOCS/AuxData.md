@@ -142,6 +142,19 @@ means the affected numeric references are not established as safe to move;
 consumers should resolve them in the frontend before rewriting. An empty table
 does not establish complete symbolization of every other reference.
 
+## riscvMaterializedPcrelPages
+
+`unsanctioned`
+
+|       |                                                                                     |
+|------:|-------------------------------------------------------------------------------------|
+|  Name | **riscvMaterializedPcrelPages**                                                     |
+|  Type | `std::map<uint64_t, uint64_t>`                                                      |
+| Value | Address of an AUIPC whose page is relocated as a whole, and the address it is for. |
+
+Only with `--riscv-materialize-pages`. The consumer must append an ADDI to each of these AUIPCs, see
+[RISC-V: relocated pages instead of pairs](RiscvMaterializedPages.md).
+
 ## binaryType
 
 `unsanctioned`

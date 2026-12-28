@@ -59,6 +59,13 @@ Ddisasm accepts the following options:
       past the end of the last section, if that section is zero-initialized data. DDisasm writes it as the start of the
       section plus an offset, so the layout inside the section must not change.
 
+`--riscv-materialize-pages`
+::   Relocate the page that a RISC-V AUIPC writes as a whole, unless DDisasm sees all uses of the page right behind the
+    AUIPC. Without the option, DDisasm refuses a program that spills or copies such a page in a way that it cannot
+    prove; with it, most of these programs can be rewritten. Use it only with a rewriter that appends the missing
+    ADDI, such as Teapot: see [RISC-V: relocated pages instead of pairs](../DEVELOPMENT_DOCS/RiscvMaterializedPages.md).
+    DDisasm prints a message for each page.
+
 `--relocation-complete-data`
 :   Promise that every pointer to code or data that can move has a relocation in the file. A word in ordinary data without
     a relocation then stays a number and is no error. DDisasm cannot check the promise; if it is wrong, the rewritten
