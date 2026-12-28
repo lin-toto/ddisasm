@@ -86,8 +86,13 @@ _start:
                 subprocess.run(cc + [str(start), *objects, '-o', str(original)] +
                                (['-Wl,--emit-relocs'] if retained else []), check=True, capture_output=True)
                 subprocess.run([f'qemu-riscv{bits}', str(original)], check=True, capture_output=True, timeout=10)
-                subprocess.run(['ddisasm', str(original), '--ir', str(lift), '-j', '1'],
-                               check=True, capture_output=True, timeout=60)
+                command = ['ddisasm', str(original), '--ir', str(lift), '-j', '1']
+                if bits == 64 and not retained:
+                    # The entries stay numbers, so the lift is refused without the override.
+                    self.assertNotEqual(subprocess.run(command, capture_output=True, timeout=60).returncode, 0)
+                    command.append('--allow-ambiguous-data-pointers')
+                log = subprocess.run(command, check=True, capture_output=True, text=True, timeout=60)
+                self.assertEqual('unrecognized RISC-V switch at' in log.stdout + log.stderr, bits == 64 and not retained)
                 module = gtirb.IR.load_protobuf(lift).modules[0]
                 if retained:
                     assembly, rebuilt = root/'printed.S', root/'rebuilt'
