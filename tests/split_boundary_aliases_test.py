@@ -9,7 +9,7 @@ import gtirb
 
 
 class SplitBoundaryAliasesTest(unittest.TestCase):
-    def check_boundary(self, arch, body, high_names, low_names=(), second_section='.second'):
+    def check_boundary(self, arch, body, high_names, low_names=(), second_section='.second', first=0x480ff0):
         compiler = arch + '-linux-gnu-gcc'
         emulator = 'qemu-' + arch
         if not shutil.which(compiler) or not shutil.which(emulator):
@@ -33,8 +33,8 @@ class SplitBoundaryAliasesTest(unittest.TestCase):
             if arch == 'riscv64':
                 cc += ['-march=rv64imac', '-mabi=lp64']
             initial = ['-Wl,--section-start=.text=0x400000',
-                       '-Wl,--section-start=.first=0x480ff0',
-                       f'-Wl,--section-start={second_section}=0x481000']
+                       f'-Wl,--section-start=.first={first:#x}',
+                       f'-Wl,--section-start={second_section}={first + 16:#x}']
             subprocess.run(cc + [str(assembly), '-o', str(original)] + initial,
                            check=True, capture_output=True)
             self.assertEqual(subprocess.run([emulator, str(original)],
@@ -178,7 +178,9 @@ class SplitBoundaryAliasesTest(unittest.TestCase):
                 ret
             .size other_address,.-other_address
         ''', ('end_high',) if pcrel else ('end_high', 'end_compare', 'end_cursor'),
-            ('end_compare', 'end_cursor') if pcrel else ())
+            ('end_compare', 'end_cursor') if pcrel else (),
+            # Not at a page start: "addi a5,s0,0" could be a copy of the page and is refused.
+            first=0x480fe0 if pcrel else 0x480ff0)
 
 
 if __name__ == '__main__':
