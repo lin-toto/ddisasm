@@ -1926,15 +1926,17 @@ riscv_outside_legacy_raw_hi_escape(Hi,EA,"raw HI reaches uncertified jump"):-
 // Exempt only a legacy split-load lower whose normal emission has an
 // unambiguous HI, both encoded immediate/displacement extents, and a target
 // inside an ordinary loaded section. This is not a new binary-range guess.
-// A real-syntax MV is ADDI rd,rs,0, so no zero-immediate ADDI is exempted,
-// even if the legacy split-load relation happened to recognise its page base.
+// A real-syntax MV is ADDI rd,rs,0, so a zero-immediate ADDI into another
+// register is not exempted, even if the legacy split-load relation happened to
+// recognise its page base. ADDI rd,rd,0 cannot be a copy: it is a low half that
+// the linker resolved to zero.
 // The exception never relies on symbolic_expr itself (the emission veto below
 // depends on this relation), and does not exempt an outside-proof pair.
 .decl riscv_outside_legacy_zero_addi(Lo:address)
 riscv_outside_legacy_zero_addi(Lo):-
     riscv_split_load(_,Lo,_,_),
     instruction_get_operation(Lo,"ADDI"),
-    arch.reg_arithmetic_operation(Lo,_,_,1,0).
+    arch.reg_arithmetic_operation(Lo,Dst,Src,1,0), Dst != Src.
 // Real syntax also spells SEXT.W as ADDIW rd,rs,0. The legacy arithmetic
 // relation recognises ADDIW, but sign extension is not a certified raw-HI
 // lower use. Exclude it without adding any new lower-recognition rule.

@@ -43,7 +43,9 @@ class RiscvTrailingAlignmentTest(unittest.TestCase):
                 if line.strip()]
 
     # The jump target of case 16 is loaded from a word that stays a number: named, and refused without the override.
-    LIFT_OPTIONS = {16: ["--allow-ambiguous-data-pointers"]}
+    # Case 10: the pointer to the gap is a data word without a relocation.
+    LIFT_OPTIONS = {10: ["--allow-ambiguous-data-pointers"],
+                    16: ["--allow-ambiguous-data-pointers"]}
 
     def _lift(self, binary, destination, options=()):
         debug = destination.with_suffix(".debug")

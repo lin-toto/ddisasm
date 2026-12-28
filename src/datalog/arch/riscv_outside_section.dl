@@ -80,8 +80,9 @@ riscv_outside_section_geometry_error():-
     loaded_section(Beg1,End1,Name1), loaded_section(Beg2,End2,Name2),
     (Name1 != Name2; Beg1 != Beg2; End1 != End2),
     Beg1 < End2, Beg2 < End1.
+// An empty section has an empty interval; that is no error.
 riscv_outside_section_geometry_error():-
-    byte_interval(Beg,End), End <= Beg.
+    byte_interval(Beg,End), End < Beg.
 riscv_outside_section_geometry_error():-
     byte_interval(Beg1,End1), byte_interval(Beg2,End2),
     (Beg1 != Beg2; End1 != End2), Beg1 < End2, Beg2 < End1.

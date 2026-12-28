@@ -47,9 +47,11 @@ CASES = {
     "cfg_reachable_extra_access": (PREFIX + "beqz a1,extra\n" + ACCESS +
                                    "j done\nextra: ld a0,-2008(s1)\n"
                                    "done: addi zero,zero,0\n", True),
-    "unreachable_bad_access": (PREFIX + "j good\n"
-                               "ld a0,0(s1)\n"
-                               "good: " + ACCESS, True),
+    # Nothing in the program leads to the first access. DDisasm cannot tell that
+    # from a way in that it does not see, so s1 is unknown there, and behind it.
+    "access_without_a_known_way_in": (PREFIX + "j good\n"
+                                      "ld a0,0(s1)\n"
+                                      "good: " + ACCESS, False),
     "unbounded_index": (PREFIX + "add t0,s1,a1\nld a0,-2016(t0)\n", False),
     "one_unbounded_join": (PREFIX + "beqz a1,bounded\nmv t0,a2\nj use\n"
                            "bounded: li t0,0\nuse: add t1,s1,t0\n"
