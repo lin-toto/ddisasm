@@ -337,11 +337,9 @@ riscv_outside_context_fde(EA,Beg,End):-
 // stays outside this envelope. Symbol names do not establish dispatch
 // completeness; no raw-table-tail completeness claim is made.
 .decl riscv_outside_unknown_jump_own_region(Beg:address,End:address)
-.output riscv_outside_unknown_jump_own_region
 riscv_outside_unknown_jump_own_region(Beg,End):-
     riscv_outside_uncertified_jump(EA), riscv_outside_context_fde(EA,Beg,End).
 .decl riscv_outside_unknown_jump_region(Beg:address,End:address)
-.output riscv_outside_unknown_jump_region
 riscv_outside_unknown_jump_region(Beg,End):-
     riscv_outside_unknown_jump_own_region(Beg,End).
 riscv_outside_unknown_jump_region(Beg,End):-
@@ -367,7 +365,6 @@ riscv_outside_demand_fde_covered(EA):-
     riscv_outside_demand_node(EA), Bucket = EA/4096,
     riscv_outside_fde_bucket(Beg,End,Bucket), Beg <= EA, EA < End.
 .decl riscv_outside_unknown_dispatch_input(EA:address)
-.output riscv_outside_unknown_dispatch_input
 riscv_outside_unknown_dispatch_input(EA):-
     riscv_outside_unknown_jump_region(Beg,End),
     riscv_outside_demand_node(EA), Beg <= EA, EA < End.
@@ -896,7 +893,6 @@ riscv_outside_section_refusal(Hi,Lo,EA,"conflicting reaching pointer definition"
 // Refusal propagation is positive recursion, entirely before emission.
 .decl riscv_outside_base_dependency(Hi:address,Lo:address,
                                    OtherHi:address,OtherLo:address)
-.output riscv_outside_base_dependency
 riscv_outside_base_dependency(Hi,Lo,OtherHi,OtherLo):-
     riscv_outside_section_candidate(Hi,Lo,_,_,Target),
     riscv_outside_pointer_def(Hi,Lo,OtherLo,Reg),

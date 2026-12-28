@@ -278,23 +278,6 @@ logic_operation("C.ANDI").
 logic_operation("C.OR").
 logic_operation("C.XOR").
 
-.decl in_place_operation(Operation:symbol)
-
-in_place_operation("C.ADD").
-in_place_operation("C.ADDI").
-in_place_operation("C.ADDI16SP").
-in_place_operation("C.ADDIW").
-in_place_operation("C.ADDW").
-in_place_operation("C.AND").
-in_place_operation("C.ANDI").
-in_place_operation("C.OR").
-in_place_operation("C.SLLI").
-in_place_operation("C.SRAI").
-in_place_operation("C.SRLI").
-in_place_operation("C.SUB").
-in_place_operation("C.SUBW").
-in_place_operation("C.XOR").
-
 // ADDI <Dst> <Src> <Immediate>
 reg_arithmetic_operation(EA,Dst,Src,1,Immediate):-
     instruction(EA,_,_,Operation,Op1,Op2,Op3,0,_,_),

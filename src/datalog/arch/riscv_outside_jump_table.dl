@@ -31,7 +31,6 @@
 // no accepted certificate, outside RD or final output is an E0/E1 input.
 
 .decl riscv_outside_table_target(Jump:address,Target:address)
-.output riscv_outside_table_target
 .decl riscv_outside_table_certificate(Jump:address,Guard:address,Bound:number,
                                       Table:address,Beg:address,End:address)
 .output riscv_outside_table_certificate

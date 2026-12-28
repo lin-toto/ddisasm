@@ -93,7 +93,6 @@ riscv_spill_callee_saved("S10").
 riscv_spill_callee_saved("S11").
 
 .decl riscv_spill_cert_fail(Hi:address,EA:address,Reason:symbol)
-.output riscv_spill_cert_fail
 
 //===----------------------------------------------------------------------===//
 // Seeds and the owning FDE
@@ -903,10 +902,8 @@ riscv_spill_complete(Hi):-
     !riscv_spill_cert_fail(Hi,_,_).
 
 .decl riscv_spill_cert_lo(Hi:address,Lo:address)
-.output riscv_spill_cert_lo
 riscv_spill_cert_lo(Hi,Lo):- riscv_spill_certified(Hi), riscv_spill_lo(Hi,Lo,_,_).
 .decl riscv_spill_cert_dest(Hi:address,Dest:address)
-.output riscv_spill_cert_dest
 riscv_spill_cert_dest(Hi,Dest):- riscv_spill_certified(Hi), riscv_spill_lo(Hi,_,_,Dest).
 
 // A load that reads a frame slot not holding this page on any path: the proof
@@ -961,7 +958,6 @@ riscv_spill_slot_live(Hi,EA):- riscv_spill_sv(Hi,_,EA).
 
 // Opt-in evidence: every waived site of a certified AUIPC.
 .decl riscv_spill_cert_optin(Hi:address,EA:address,Reason:symbol)
-.output riscv_spill_cert_optin
 riscv_spill_cert_optin(Hi,EA,"frame address escapes above spilled AUIPC slot"):-
     riscv_spill_certified(Hi), riscv_spill_cert_seed(Hi,_,_,Beg,_),
     riscv_spill_alias_use(Beg,EA,_,_,"escape").

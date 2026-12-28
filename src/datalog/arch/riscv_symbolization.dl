@@ -83,7 +83,6 @@ instruction_has_relocation(EA,EA):-
 .decl riscv_resolved_pcrel_pair(Hi:address,Lo:address)
 .decl riscv_resolved_pcrel_pair_conflict(Hi:address,Lo:address)
 .decl riscv_resolved_pcrel_pair_candidate(Hi:address,Lo:address)
-.output riscv_resolved_pcrel_pair
 riscv_resolved_pcrel_pair_candidate(Hi,Lo):-
     binary_format("ELF"), binary_isa("RISCV64"), binary_type("EXEC"),
     !elf_has_runtime_text_relocations(),
@@ -671,7 +670,6 @@ riscv_spilled_other_def(EAHi,EAStore,EARead):-
     !riscv_auipc_spill(EAHi,Other,_,_).
 
 .decl riscv_spilled_auipc_ambiguous_use(EAHi:address,EAStore:address,EALo:address)
-.output riscv_spilled_auipc_ambiguous_use
 
 riscv_spilled_auipc_ambiguous_use(EAHi,EAStore,EALo):-
     riscv_spilled_split_candidate(EAHi,EALo,_,_,EAStore,EARead,_),
@@ -823,7 +821,6 @@ riscv_spilled_auipc_escape(EAHi,EALo,"offset-only reload of a spilled AUIPC slot
 .decl riscv_spill_has_cert_lo(Hi:address)
 riscv_spill_has_cert_lo(Hi):- riscv_spill_cert_lo(Hi,_).
 .decl riscv_spill_linked_low(Hi:address,Lo:address,Via:symbol)
-.output riscv_spill_linked_low
 riscv_spill_linked_low(Hi,Lo,"split-load row"):-
     riscv_spill_certified(Hi), riscv_split_load(Hi,Lo,_,_).
 riscv_spill_linked_low(Hi,Lo,"register def-use"):-
@@ -1701,7 +1698,6 @@ block_must_not_merge(EAHi):-
 // Use only decoded instructions and ELF input facts here, not symbolization
 // or reaching-definition results (which would create a negation cycle).
 .decl riscv_rodata_end_anchor(Hi:address,Target:address,End:address)
-.output riscv_rodata_end_anchor
 riscv_rodata_end_anchor(Hi,Target,End):-
     binary_format("ELF"), binary_type("EXEC"),
     riscv_auipc(Hi,Reg,Upper), next(Hi,Lo),

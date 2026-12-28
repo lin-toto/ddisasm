@@ -40,7 +40,6 @@ riscv_outside_guess_waivable("lower consumer has another reaching definition").
 riscv_outside_guess_waivable("equal-base dependency refused").
 
 .decl riscv_outside_guess_hard_refusal(Hi:address,Lo:address,EA:address,Reason:symbol)
-.output riscv_outside_guess_hard_refusal
 
 // Negative evidence under the adjacent-pair assumption. An injected unknown
 // LO input suppresses complete_base and therefore the strict access analysis.
@@ -104,7 +103,6 @@ riscv_outside_guess_range(Hi,Lo,EA,Reg,NewLow,NewHigh):-
     NewLow >= -1048576, NewHigh <= 1048576.
 .decl riscv_outside_guess_access(Hi:address,Lo:address,EA:address,
                                  Low:number,HighExclusive:number)
-.output riscv_outside_guess_access
 riscv_outside_guess_access(Hi,Lo,EA,LowAddress,EndAddress):-
     riscv_outside_guess_range(Hi,Lo,Def,Base,Low,High),
     riscv_outside_rd(EA,Base,Def),

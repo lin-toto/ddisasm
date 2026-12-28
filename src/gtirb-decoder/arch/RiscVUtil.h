@@ -43,18 +43,4 @@ inline RiscVXLen getRiscVXLen(const gtirb::Module& Module)
     return RiscVXLen::Unknown;
 }
 
-inline const char* getRiscVISAName(RiscVXLen XLen)
-{
-    switch(XLen)
-    {
-        case RiscVXLen::RV32:
-            return "RISCV32";
-        case RiscVXLen::RV64:
-            return "RISCV64";
-        case RiscVXLen::Unknown:
-        default:
-            return "RISCV";
-    }
-}
-
 #endif // SRC_GTIRB_DECODER_ARCH_RISCVUTIL_H_

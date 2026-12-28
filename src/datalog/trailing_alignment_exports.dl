@@ -36,7 +36,6 @@ riscv_alignment_function_start(EA):-
 .decl riscv_trailing_alignment_candidate(
     PrevBlock:address, PrevInst:address, Begin:address, End:address,
     Align:unsigned)
-.output riscv_trailing_alignment_candidate
 
 riscv_trailing_alignment_candidate(PrevBlock,PrevInst,Begin,End,Align):-
     (binary_isa("RISCV32"); binary_isa("RISCV64")),
@@ -72,7 +71,6 @@ riscv_trailing_alignment_candidate(PrevBlock,PrevInst,Begin,End,Align):-
 
 .decl riscv_trailing_alignment_refusal(
     Begin:address, End:address, Reason:symbol, Evidence:address)
-.output riscv_trailing_alignment_refusal
 
 // The entire provisional block must decode as two-byte zero C.UNIMP fill.
 // Check retained bytes as well as the decoder's operation name.
