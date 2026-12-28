@@ -39,41 +39,36 @@ Ddisasm accepts the following options:
 :   Allow interior symbols and separate data references in RISC-V relative jump tables whose index bound is proven. The default treats them as boundaries. The two flags operate independently.
 
 `--allow-ambiguous-data-pointers`
-:   Explicitly permit naturally aligned legacy ELF absolute-data pointer guesses,
-    with a warning naming affected objects. When a guessed source word's address
-    is not a multiple of its width, DDisasm keeps its original bytes and reports
-    the address, width, value and owner. An original relocation retains its
-    normal interpretation. By default, a selected pointer without relocation
-    evidence is an error: an address-shaped integer is indistinguishable from a
-    pointer, and changing its value during relayout can corrupt the program.
-    `--ignore-errors` does not enable this policy. Prefer a PIE input or link
-    with `-Wl,--emit-relocs` and retain the resulting static relocation tables.
-    Non-allocated REL/RELA sections linked to SYMTAB establish coverage only
-    for their `sh_info` source section; dynamic relocation tables and static
-    tables for other sections do not. Within a covered section, words without
-    relocations stay literal. Partially stripped sections without a retained
-    table can still be refused. As with other ELF metadata, retained tables
-    must not have individual entries removed. ABI-typed constructor/destructor
-    arrays and typed ELF metadata handled separately (dynamic, relocation,
-    unwind, and PLT/GOT tables) do not require this override.
+:   Guess where DDisasm otherwise stops with an error. In an ELF program, a data word without a relocation can be a pointer
+    or a number that looks like one. A wrong guess changes the number when the program is laid out anew. With this option,
+    DDisasm takes such a word for a pointer and prints a warning with the name of the object, the number of words and the
+    first address. A word whose address is not a multiple of its size stays a number, also with a warning.
+    `--ignore-errors` does not include this option.
 
-    On RV64 ELF inputs, the same flag also permits a narrow outside-section
-    data-base guess when the complete binary proof fails. An adjacent
-    AUIPC/ADDI pair using the same register may select the unique final,
-    writable, non-executable, non-TLS zero-fill byte interval, with its computed
-    base between 1 and 2047 bytes past that interval. No relocation or bounded
-    access is required. The emitted HI expression names the **start** of the
-    interval plus the original base's offset; the LO expression names the HI
-    instruction. The warning identifies each pair and every waived proof site.
+    It is better to disassemble a PIE, or to link with `-Wl,--emit-relocs` and to keep the relocation tables. A static
+    table (a REL or RELA section linked to SYMTAB) covers the section that its `sh_info` names: words in there that have
+    no relocation stay numbers. Dynamic relocation tables do not count, and a table must be complete. Constructor and
+    destructor arrays and the tables of the ELF format itself (dynamic, relocations, unwind data, PLT and GOT) never
+    need this option.
 
-    This assumes the pair executes together and its derived accesses move with
-    that interval. A rewriter must preserve the globals' offsets from the start
-    label, including through assembly and linking. A wrong provenance/section
-    guess or changed internal offsets can silently corrupt data or crash.
-    Concrete competing definitions, known entry into the LO, independent raw-HI
-    consumers, incompatible equal-base members, contradictory bounded accesses,
-    invalid geometry, and incomplete/conflicting emitted expressions still
-    refuse. `--ignore-errors` cannot enable a guess or waive its emission checks.
+    On 64-bit RISC-V the option also accepts two kinds of AUIPC pairs that DDisasm cannot prove, each with a warning:
+
+    - `Allowing unproved RISC-V legacy relocation`: the upper half of the address is also used in another way, for example
+      as an argument of a call. That use can get a wrong value when the program is laid out anew.
+    - `Guessing RISC-V outside-section data base`: an AUIPC and the ADDI right behind it form an address 1 to 2047 bytes
+      past the end of the last section, if that section is zero-initialized data. DDisasm writes it as the start of the
+      section plus an offset, so the layout inside the section must not change.
+
+`--relocation-complete-data`
+:   Promise that every pointer to code or data that can move has a relocation in the file. A word in ordinary data without
+    a relocation then stays a number and is no error. DDisasm cannot check the promise; if it is wrong, the rewritten
+    program uses old addresses. It is wrong for programs with addresses written as numbers (an integer converted to a
+    pointer, together with a section at a fixed place) and for files that lost a part of their relocations. Linking with
+    `--emit-relocs` is needed, but does not prove it.
+
+    The option works for ELF programs with a fixed address (`ET_EXEC`) that have at least one static relocation table for
+    a loaded section. It changes nothing for other files, for words with a relocation, and for the tables of the ELF
+    format, such as `.got` and `.dynamic`.
 
 `-K [ --keep-functions ] arg`
 :   Print the given functions even if they are skipped by default (e.g. _start)

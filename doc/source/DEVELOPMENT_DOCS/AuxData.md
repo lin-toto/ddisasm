@@ -130,6 +130,7 @@ for the other registers.
 |  Type | `std::vector<std::tuple<uint64_t, uint64_t, std::string>>`            |
 | Value | Original high/low instruction addresses and an unresolved-pair reason. |
 
+DDisasm prints a warning for each row.
 Generated for RISCV32 and RISCV64 modules, including an empty table when no
 unresolved AUIPC pairs are reported. The serialized schema is
 `sequence<tuple<uint64_t,uint64_t,string>>`. A missing table means the producer

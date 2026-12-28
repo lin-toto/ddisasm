@@ -1,6 +1,41 @@
 Datalog Disassembly
 ===================
 
+## This Fork
+
+This is the disassembler of [Teapot](https://github.com/titech-caras/teapot/tree/multiarch), a fork of
+[GrammaTech/ddisasm](https://github.com/GrammaTech/ddisasm). You need it to use Teapot or to disassemble RISC-V programs.
+For anything else, use the original.
+
+What it adds ([all differences](CHANGELOG.md#fork)):
+
+- RISC-V: ELF programs for RV64GC and RV32GC.
+- The registers and flags that are live at each instruction, in the
+  [AuxData](doc/source/DEVELOPMENT_DOCS/AuxData.md#liveregistersets) of the GTIRB file.
+- More kinds of addresses and relocations on x86-64 and AArch64.
+- An error instead of a guess when a number in the data of a fixed-address program could be a pointer. Link such a program
+  with `-Wl,--emit-relocs`, or read about
+  [`--allow-ambiguous-data-pointers`](doc/source/GENERAL/3-Command-line-options.md).
+- Capstone 6 instead of Capstone 5.
+
+Use the branch `main`. It is tested with ELF programs for x86-64, AArch64 and RISC-V. The code for ARM32 and MIPS32
+compiles with Capstone 6, but is not tested; use the original for these.
+
+Teapot's Docker image contains this fork with the matching versions of GTIRB, gtirb-pprinter and gtirb-rewriting. The
+build compiles them from source, which takes a while:
+
+```bash
+git clone -b multiarch https://github.com/titech-caras/teapot
+cd teapot
+docker build -t teapot-eval .
+```
+
+To build without Docker, follow Teapot's [Dockerfile](https://github.com/titech-caras/teapot/blob/multiarch/Dockerfile): it
+names the version and the patches of every dependency. The images, packages and the `Dockerfile` of the original, which
+other parts of this documentation mention, do not contain this fork.
+
+## Overview
+
 DDisasm is a *fast* disassembler which is *accurate* enough for the
 resulting assembly code to be reassembled.  DDisasm is implemented
 using the datalog ([souffle](https://github.com/souffle-lang/souffle))
@@ -33,37 +68,23 @@ Instruction Set Architectures (ISAs):
 -  RISCV32
 -  RISCV64
 
-RISC-V builds that process both word sizes must enable `DDISASM_RISCV_32` and
-`DDISASM_RISCV_64`. Ambiguous AUIPC pairs that remain incompletely symbolized
-produce warnings with both instruction addresses and the ambiguity reason.
-The `riscv_unresolved_pcrel_reference` output relation and the
-`riscvUnresolvedPcrelReferences` AuxData table record the same cases, even
-without debug output. The table has type
-`sequence<tuple<uint64_t,uint64_t,string>>`: original AUIPC address, original
-consumer address, and reason. An empty table means no such ambiguity was found;
-an absent table in older GTIRB is not evidence of that check. Rewriters must
-resolve nonempty diagnostics before relayout, not repair anchors by proximity.
+On RISC-V, DDisasm warns about each address that it cannot resolve and lists it in the AuxData table
+[`riscvUnresolvedPcrelReferences`](doc/source/DEVELOPMENT_DOCS/AuxData.md#riscvunresolvedpcrelreferences).
+Do not move the code of a program while this table has entries.
 
 ## Getting Started
-
-You can run a prebuilt version of Ddisasm using Docker:
-
-```bash
-docker pull grammatech/ddisasm:latest
-```
 
 Ddisasm can be used to disassemble a binary into the [GTIRB](https://github.com/grammatech/gtirb) representation.
 We can try it with one of the examples included in the repository.
 
-First, start the Ddisasm docker container:
+First, start a container of the image [built above](#this-fork) in a clone of this repository:
 ```bash
-docker run -v $PWD/examples:/examples -it grammatech/ddisasm:latest
+docker run -v $PWD/examples:/examples -it teapot-eval
 ```
 
 Within the Docker container, let us build one of the examples:
 
 ```bash
-apt update && apt install gcc -y
 cd /examples/ex1
 gcc ex.c -o ex
 ```
@@ -96,6 +117,14 @@ gtirb-pprinter ex.gtirb --asm ex.s
 This assembly listing can then be manually recompiled:
 ```bash
 gcc -nostartfiles ex.s -o ex_rewritten
+```
+
+The image has cross compilers for AArch64 and RISC-V. For their programs, name the compiler with `--use-gcc`:
+```bash
+riscv64-linux-gnu-gcc ex.c -o ex
+ddisasm ex --ir ex.gtirb
+gtirb-pprinter ex.gtirb -b ex_rewritten --use-gcc riscv64-linux-gnu-gcc
+qemu-riscv64 -L /usr/riscv64-linux-gnu ./ex_rewritten
 ```
 
 Please take a look at our [documentation](https://grammatech.github.io/ddisasm/) for additional information.

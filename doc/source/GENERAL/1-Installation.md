@@ -1,5 +1,8 @@
 ## Installation
 
+These packages contain the original ddisasm, not this fork. To get the fork, see the
+[README](../../../README.md#this-fork).
+
 There are a number of options to install a pre-built copy of ddisasm:
 
 * Docker image published to Docker Hub

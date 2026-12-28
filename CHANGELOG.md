@@ -264,3 +264,38 @@
 # 1.0.0
 
 * Added --version flag, initial version is 1.0.0
+
+# Fork
+
+Differences between this fork and [GrammaTech/ddisasm](https://github.com/GrammaTech/ddisasm).
+
+RISC-V:
+
+* ELF programs for RV32 and RV64, with compressed instructions: AUIPC and LUI addresses, GOT, global pointer and
+  thread-local references, jump tables. `DDISASM_RISCV_32` and `DDISASM_RISCV_64` select the word sizes to build.
+* An address pair that cannot be proved is an error or a warning. The AuxData tables `riscvUnresolvedPcrelReferences`,
+  `riscvSpilledPcrelAnchors` and `riscvRelocationBackedPcrelAnchors` tell rewriters and gtirb-pprinter what is known.
+* `--enable-riscv-jump-table-a` and `--enable-riscv-jump-table-d1` read more relative jump tables.
+
+Live registers:
+
+* `liveRegisterNames`, `liveRegisterSets`, `liveRegisterSetsHigh` and `liveRegisterFlagRule` hold the live registers of each
+  instruction for x86-64, AArch64 and RISC-V. On x86-64 they include vector registers in pieces and the flags.
+
+Pointers and numbers in data:
+
+* A pointer without evidence from a relocation is an error. `--allow-ambiguous-data-pointers` turns the error into a
+  warning, `--relocation-complete-data` declares that the relocations are complete.
+* Better distinction for tables of small integers, strings, records with null pointers and pointers to `.bss`.
+* Symbols with absolute values stay numbers. Each relocation keeps the version of its symbol.
+
+x86-64 and AArch64:
+
+* The relocations that `--emit-relocs` leaves in a program are used for code, data, thread-local and GOT references.
+* AArch64: addresses built with ADRP or MOVZ/MOVK, addresses at the end of a section, GOT slots of local symbols and
+  literal loads in shared libraries.
+* x86-64: constant tables behind functions, more relative jump tables, and the alignment that aligned vector loads need.
+
+Capstone:
+
+* Capstone 6 (tested with 6.0.0-Alpha11) is required. DDisasm does not start with another version than it was built with.

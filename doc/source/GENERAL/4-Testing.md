@@ -17,8 +17,10 @@ That means that in order to run the test, you need to install a few dependencies
     - arm
     - aarch64
     - mips
+    - riscv64
 
 3. Wine and mingw and uasm
+4. QEMU user emulation for aarch64 and riscv64. Most tests for these two ISAs are skipped if a tool is missing.
 
 Take a look at [how we build our testing environment](https://github.com/GrammaTech/ddisasm/blob/main/.ci/Dockerfile.ubuntu20#L88) for an exhaustive list.
 
