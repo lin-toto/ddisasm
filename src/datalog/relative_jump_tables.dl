@@ -220,12 +220,22 @@ jump_table_signed(TableStart,Signed):-
     arch.extend_reg(EA_used,Reg,Signed,8*Size).
 
 // The register is loaded, and then a larger version of that register is used.
+// The value must still be narrow there. After "add x0,x1,w0,sxth #2" the same
+// register holds the address of the target, and code behind the jump may seem to
+// use it: a landing pad reads x0, and DDisasm does not know that the unwinder
+// writes it first. Such a use must not give the table a second, unsigned reading.
 jump_table_signed(TableStart,Signed):-
     jump_table_element_access(EA,_,TableStart,_),
     instruction_get_dest_op(EA,_,DstOp),
     op_regdirect(DstOp,DefReg),
     reg_map(DefReg,DefRegMapped),
     value_reg(EA_used,_,EA,DefRegMapped,_,_,_),
+    value_reg(EA_narrow,DefRegMapped,EA,DefRegMapped,_,_,_),
+    reg_def_use.def_used(EA_narrow,DefRegMapped,EA_used,_),
+    instruction_get_dest_op(EA_narrow,_,NarrowOp),
+    op_regdirect(NarrowOp,NarrowReg),
+    reg_map(NarrowReg,DefRegMapped),
+    arch.register_size_bytes(NarrowReg,DefSize),
     instruction_get_src_op(EA_used,_,Op),
     op_regdirect(Op,UsedReg),
     reg_map(UsedReg,DefRegMapped),
