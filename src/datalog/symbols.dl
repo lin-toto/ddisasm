@@ -263,6 +263,10 @@ best_symexpr_symbol(EA,SymbolName,"End"):-
 /**
 An existing symbol is pointing to the end of a section rather
 than the beginning of the next section.
+
+The symbol of an empty section is not at its end: nothing of that section is left
+in GTIRB, and code that reaches the address without the symbol gets the data that
+begins there. Both have to be the same block.
 */
 .decl symbol_at_section_end(EA:address,SymbolName:symbol)
 
@@ -277,6 +281,7 @@ symbol_at_end(EA,SymbolName),
 symbol_at_section_end(EA,SymbolName):-
     symbol(EA,_,_,_,_,SectionIndex,_,_,SymbolName),
     section(_,Size,Beg,_,SectionIndex),
+    Size > 0,
     EA = Beg + Size.
 
 symbol_at_end(EA,SymbolName):-
