@@ -295,25 +295,46 @@ jump_table_max(TableStart,TableStart+as(Value,unsigned)*Size):-
 // Alternatively, we could use subsumption to delete the smaller jump_table_max.
 jump_table_max(TableStart2,TableStart2+IndexValue*Size2):-
     jump_table_element_access(EA1,Size1,TableStart1,_),
-    jump_table_max(TableStart1,TableEnd1),
     reg_def_use.def_used(EA1,Reg,EA2,_),
     EA1 != EA2,
     jump_table_element_access(EA2,Size2,TableStart2,Reg),
     TableStart1 != TableStart2,
-    // A register bound can span most of the address space. Only words in
-    // loaded byte intervals can pass data_uword. Intersect each interval
-    // with the original range, preserving the stride relative to TableStart1.
+    nested_table_index(TableStart1,Size1,IndexValue).
+
+/**
+The entries of an index table that lie in loaded bytes.
+
+A register bound can span most of the address space, and only words in loaded
+byte intervals can pass data_uword. Many bounds end behind the last loaded byte
+and give the same range here, so each range is read once and not again for every
+bound and every use of the index.
+*/
+.decl nested_table_range(TableStart:address,Size:unsigned,FirstIndex:unsigned,LastIndex:unsigned)
+
+nested_table_range(TableStart1,Size1,FirstIndex,LastIndex):-
+    jump_table_element_access(EA1,Size1,TableStart1,_),
+    jump_table_max(TableStart1,TableEnd1),
+    reg_def_use.def_used(EA1,Reg,EA2,_),
+    EA1 != EA2,
+    jump_table_element_access(EA2,_,TableStart2,Reg),
+    TableStart1 != TableStart2,
     byte_interval(Beg,End), Beg != End,
     Size1 > 0, Stop = TableEnd1+Size1, TableStart1 < Stop,
     Low = max(Beg,TableStart1),
     High = min(End-1,Stop-1),
     Low <= High,
-    FirstIndex = (Low-TableStart1)/Size1,
-    LastIndex = (High-TableStart1)/Size1,
+    // Souffle may divide before it checks Size1 > 0.
+    Stride = max(Size1,as(1,unsigned)),
+    FirstIndex = (Low-TableStart1+Stride-1)/Stride,
+    LastIndex = (High-TableStart1)/Stride,
+    FirstIndex <= LastIndex.
+
+.decl nested_table_index(TableStart:address,Size:unsigned,IndexValue:unsigned)
+
+nested_table_index(TableStart,Size,IndexValue):-
+    nested_table_range(TableStart,Size,FirstIndex,LastIndex),
     Index = range(FirstIndex,LastIndex+1,1),
-    TableAddress = TableStart1+Index*Size1,
-    TableAddress >= Low,
-    data_uword(TableAddress,Size1,IndexValue).
+    data_uword(TableStart+Index*Size,Size,IndexValue).
 
 /**
 A jump table begins at TableStart.
