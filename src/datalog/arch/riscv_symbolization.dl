@@ -338,13 +338,31 @@ riscv_auipc_ambiguous_use(EAHi,Reg,EALo):-
     riscv_bad_reg_def(EAHi,Reg,EALo).
 
 // The unwinder defines A1 with an exception selector at an LSDA landing
-// pad. A leading ADDIW/C.ADDIW rd,rd,0 narrows that selector; it is not a
+// pad. ADDIW/C.ADDIW rd,rd,0 at the pad, or after saving the exception
+// object from A0, narrows that selector; it is not a
 // PC-relative low half of an AUIPC returned by the throwing callee. Keep
 // retained low relocations and all ordinary/narrowing raw-HI checks intact.
+.decl riscv_unwind_selector_start(EA:address)
+riscv_unwind_selector_start(EA):- lsda_callsite_addresses(_,_,EA).
+
+// Clang may save the exception object before narrowing A1. Match only one
+// full-width register copy from A0 into a saved register, with no A1 write,
+// call, branch, or memory access between the LSDA entry and the selector.
+riscv_unwind_selector_start(EA):-
+    lsda_callsite_addresses(_,_,Pad),
+    next(Pad,EA),
+    (
+        arch.move_reg_reg(Pad,Saved,"A0")
+        ;
+        instruction_get_operation(Pad,"ADDI"),
+        arch.reg_arithmetic_operation(Pad,Saved,"A0",1,0)
+    ),
+    match("S([0-9]|10|11)",Saved).
+
 .decl riscv_unwind_selector_use(EA:address,Reg:register)
 riscv_unwind_selector_use(EA,"A1"):-
     binary_isa("RISCV64"),
-    lsda_callsite_addresses(_,_,EA),
+    riscv_unwind_selector_start(EA),
     instruction_get_operation(EA,Operation),
     (Operation = "ADDIW"; Operation = "C.ADDIW"),
     arch.reg_arithmetic_operation(EA,"A1","A1",1,0),

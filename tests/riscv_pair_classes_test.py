@@ -24,8 +24,14 @@ class RiscvPairClassesTests(unittest.TestCase):
                 self.assertNotEqual(text, source.read_text())
                 source = root/'input.S'
                 source.write_text(text)
-            if kind == 'exception_selector' and variant == 'compressed':
+            if kind == 'exception_selector' and variant in ('compressed', 'saved-compressed'):
                 text = source.read_text().replace('.option norvc', '.option rvc')
+                source = root/'input.S'
+                source.write_text(text)
+            if kind == 'exception_selector' and variant.startswith('saved-'):
+                text = source.read_text().replace(
+                    'landing:\n sext.w a1,a1',
+                    'landing:\n mv s5,a0\nselector:\n sext.w a1,a1')
                 source = root/'input.S'
                 source.write_text(text)
             binary, lift = root/'original', root/'lift.gtirb'
@@ -70,7 +76,7 @@ class RiscvPairClassesTests(unittest.TestCase):
                 self.assertIsNone(expression('ordinary_load'))
                 self.assertIsNone(expression('ordinary_load2'))
             else:
-                self.assertIsNone(expression('landing'))
+                self.assertIsNone(expression('selector' if variant.startswith('saved-') else 'landing'))
                 self.assertIsInstance(expression('producer_hi'), gtirb.SymAddrConst)
             asm, rebuilt = root/'out.S', root/'rebuilt'
             subprocess.run(['gtirb-pprinter', '--ir', str(lift), '--asm', str(asm),
@@ -92,6 +98,11 @@ class RiscvPairClassesTests(unittest.TestCase):
 
     def test_unwind_selector_is_not_a_returned_auipc_low(self):
         for variant in ('full-width', 'compressed'):
+            with self.subTest(variant=variant):
+                self.check('exception_selector', variant)
+
+    def test_unwind_selector_after_saved_exception(self):
+        for variant in ('saved-full-width', 'saved-compressed'):
             with self.subTest(variant=variant):
                 self.check('exception_selector', variant)
 
