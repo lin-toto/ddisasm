@@ -1005,6 +1005,9 @@ data_object_point(EA,Pt_size,"symbol",5,"data access"):-
 // at OBJECT scope when inferred data limits stop local propagation.  Reject
 // only otherwise-unanchored windows so relocations, exact source labels,
 // pointer-width accesses, and real pointer arrays continue to win.
+// Souffle may evaluate arithmetic before range guards. Clamp only the
+// divisor: AccessSize > 0 still rejects zero-width facts, and positive
+// widths keep exactly the same divisibility predicate.
 .decl unanchored_pointer_window_with_narrow_access(
           EA:address,Pt_size:unsigned)
 
@@ -1014,7 +1017,7 @@ unanchored_pointer_window_with_narrow_access(EA,Pt_size):-
     preferred_data_access(EA,AccessSize,_),
     AccessSize > 0,
     AccessSize < Pt_size,
-    Pt_size % AccessSize = 0,
+    Pt_size % max(AccessSize, as(1,unsigned)) = 0,
     !defined_symbol(EA,_,_,_,_,_,_,_,_),
     !relocation(EA,_,_,_,_,_,_),
     !preferred_data_access(EA,Pt_size,_),
@@ -1504,7 +1507,7 @@ subpointer_width_dense_access(AccessBase,AccessSize,Pt_size,LoadEA):-
     arch.pointer_size(Pt_size),
     AccessSize > 0,
     AccessSize < Pt_size,
-    Pt_size % AccessSize = 0,
+    Pt_size % max(AccessSize, as(1,unsigned)) = 0,
     data_access_pattern_candidate_refined(
         AccessBase,AccessSize,Mult,LoadEA),
     Mult = as(AccessSize,number),
@@ -1525,7 +1528,7 @@ bounded_subpointer_width_access(
     arch.pointer_size(Pt_size),
     AccessSize > 0,
     AccessSize < Pt_size,
-    Pt_size % AccessSize = 0,
+    Pt_size % max(AccessSize, as(1,unsigned)) = 0,
     data_access(
         LoadEA,OpIndex,"NONE",BaseReg,IndexReg,
         Scale,MemOffset,AccessSize),
