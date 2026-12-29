@@ -1374,6 +1374,47 @@ std::string ElfReader::inferDynMode()
 #undef DYN_MODE_SHARED
 #undef DYN_MODE_PIE
 
+// GNU ld can copy an unsigned-offset load/store into an erratum 843419
+// veneer while leaving its retained relocation at the replacement branch.
+// Verify both branch words so ordinary loads through an already formed
+// pointer and unrelated branches keep their existing representation.
+static std::map<uint64_t, uint64_t> arm64VeneerSites(const LIEF::ELF::Binary& Elf)
+{
+    using Header = LIEF::ELF::Header;
+    std::map<uint64_t, uint64_t> Sites;
+    if(Elf.header().machine_type() != LIEF::ELF::ARCH::AARCH64
+       || Elf.header().identity_data() != Header::ELF_DATA::LSB
+       || Elf.header().file_type() == Header::FILE_TYPE::REL)
+        return Sites;
+
+    auto Word = [&](uint64_t Address) -> uint32_t {
+        auto Bytes = Elf.get_content_from_virtual_address(Address, 4);
+        if(Bytes.size() != 4)
+            return 0;
+        return uint32_t(Bytes[0]) | uint32_t(Bytes[1]) << 8 | uint32_t(Bytes[2]) << 16
+               | uint32_t(Bytes[3]) << 24;
+    };
+    auto BranchTarget = [](uint64_t Address, uint32_t Insn) {
+        int64_t Offset = int64_t((Insn & 0x03ffffff) ^ 0x02000000) - 0x02000000;
+        return Address + 4 * Offset;
+    };
+    for(const auto& Symbol : Elf.symtab_symbols())
+    {
+        if(Symbol.name().compare(0, 8, "e843419@") != 0)
+            continue;
+        uint64_t Veneer = Symbol.value();
+        uint32_t Access = Word(Veneer);
+        uint32_t Back = Word(Veneer + 4);
+        if((Access & 0x3b000000) != 0x39000000 || (Back >> 26) != 5)
+            continue;
+        uint64_t Site = BranchTarget(Veneer + 4, Back) - 4;
+        uint32_t Branch = Word(Site);
+        if((Branch >> 26) == 5 && BranchTarget(Site, Branch) == Veneer)
+            Sites.emplace(Site, Veneer);
+    }
+    return Sites;
+}
+
 void ElfReader::addAuxData()
 {
     // Add `binaryType' aux data table.
@@ -1400,6 +1441,7 @@ void ElfReader::addAuxData()
     auto TlsAddr = getTls();
 
     // Add `relocations' aux data table.
+    const auto VeneerSites = arm64VeneerSites(*Elf);
     std::set<auxdata::Relocation> RelocationTuples;
     for(const auto &Relocation : Elf->relocations())
     {
@@ -1470,6 +1512,16 @@ void ElfReader::addAuxData()
         }
 
         std::string Type = getRelocationType(Relocation);
+
+        if(!VeneerSites.empty() && Relocation.is_rela() && Relocation.has_section())
+        {
+            auto Site = VeneerSites.find(Address);
+            if(Site != VeneerSites.end()
+               && (Type == "LDST8_ABS_LO12_NC" || Type == "LDST16_ABS_LO12_NC"
+                   || Type == "LDST32_ABS_LO12_NC" || Type == "LDST64_ABS_LO12_NC"
+                   || Type == "LDST128_ABS_LO12_NC" || Type == "LD64_GOT_LO12_NC"))
+                Address = Site->second;
+        }
 
         // RELA relocations have an explicit addend field, and REL relocations store an
         // implicit addend in the location to be modified.
