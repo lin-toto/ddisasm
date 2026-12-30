@@ -84,6 +84,45 @@ class UnrelocatedAbsoluteOperandTest(unittest.TestCase):
             module = gtirb.IR.load_protobuf(lifted).modules[0]
             self.assertIsInstance(expression('pointer_mov', 2), gtirb.SymAddrConst)
 
+    def test_fixed_address_outside_of_the_program_stays_a_number(self):
+        """An access at a fixed address, such as memory that the program maps there itself, is not relative to a section."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'fixed.S').write_text('''
+                .text
+                .globl _start
+                .type _start,@function
+            _start:
+            fixed_load:
+                movabs 0x800000000,%rax
+            fixed_store:
+                movabs %al,0x7fff80001234
+            named_load:
+                movabs external,%rax
+            data_load:
+                movabs data,%rax
+                ret
+                .size _start,.-_start
+                .data
+                .globl data
+            data: .quad 1
+                .section .tbss,"awT",@nobits
+                .skip 32
+                .section .note.GNU-stack,"",@progbits
+            ''')
+            subprocess.run(['gcc', '-nostdlib', '-no-pie', '-Wl,--emit-relocs', '-Wl,--defsym=external=0x800000000',
+                            root/'fixed.S', '-o', root/'original'], check=True, capture_output=True)
+            result = subprocess.run(['ddisasm', root/'original', '--ir', root/'lift.gtirb', '-j', '1'],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            module = gtirb.IR.load_protobuf(root/'lift.gtirb').modules[0]
+            for name, symbolic in (('fixed_load', False), ('fixed_store', False), ('named_load', True), ('data_load', True)):
+                with self.subTest(name):
+                    symbol, = module.symbols_named(name)
+                    interval, offset = symbol.referent.byte_interval, symbol.referent.offset
+                    found = [at for at in interval.symbolic_expressions if offset <= at < offset+10]
+                    self.assertEqual(bool(found), symbolic)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

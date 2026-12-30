@@ -514,6 +514,16 @@ moved_label(EA,Op_index,Dest,NewDest):-
     Priority = min P: moved_label_candidate(EA,Op_index,_,_,P).
 
 
+/**
+With retained relocations, an operand of an absolute address has one. Without it the operand is a number, also if the
+program uses it for a memory access: a fixed address outside of the program.
+*/
+.decl numeric_operand(EA:address,Op_index:operand_index)
+numeric_operand(EA,Op_index):-
+    elf_absolute_operand_without_relocation(EA,Op_index),
+    !symbolic_operand(EA,Op_index,_,_),
+    !pc_relative_operand(EA,Op_index,_).
+
 // These four should be mutually exclusive
 
 
@@ -526,10 +536,12 @@ moved_label_candidate(EA,Op_index,Dest,NewDest,1):-
 
 moved_label_candidate(EA,Op_index,Dest,NewDest,1):-
     moved_displacement_candidate(EA,Op_index,Dest,NewDest,Distance),
+    !numeric_operand(EA,Op_index),
     Distance = min D: {moved_displacement_candidate(EA,Op_index,Dest,NewDest,D)}.
 
 moved_label_candidate(EA,Op_index,Dest,NewDest,1):-
     moved_immediate_candidate(EA,Op_index,Dest,NewDest,Distance),
+    !numeric_operand(EA,Op_index),
     Distance = min D: moved_immediate_candidate(EA,Op_index,Dest,_,D).
 
 // The destination is an overlapping instruction
