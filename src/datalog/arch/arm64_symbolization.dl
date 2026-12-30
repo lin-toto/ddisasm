@@ -1014,6 +1014,25 @@ arm64_prel32_anonymous(Base,Base):-
     instruction_get_op(Add,1,RegOp), op_regdirect_contains_reg(RegOp,Reg),
     instruction_get_op(Add,2,OffsetOp), op_regdirect_contains_reg(OffsetOp,Value).
 
+// Fields that all name sections, read by code that is not next to the load of the base: an unbroken run of fields,
+// if code names the address of the first one and of no other.
+.decl arm64_prel32_run(Base:address,EA:address)
+.decl arm64_prel32_bad_run(Base:address)
+arm64_prel32_run(EA,EA):-
+    arm64_retained_prel32(EA,_,_,_), !arm64_retained_prel32(EA-4,_,_,_).
+arm64_prel32_run(Base,EA+4):-
+    arm64_prel32_run(Base,EA), arm64_retained_prel32(EA+4,_,_,_).
+arm64_prel32_bad_run(Base):-
+    arm64_prel32_run(Base,EA), EA != Base, split_load(_,_,EA,_).
+arm64_prel32_bad_run(Base):-
+    arm64_prel32_run(Base,EA), arm64_named_reltable_field(EA,_).
+arm64_prel32_bad_run(Base):-
+    arm64_prel32_run(Base,EA),
+    arm64_retained_prel32(EA,_,T,A), T != "SECTION",
+    A != as(EA-Base,number).
+arm64_prel32_anonymous(EA,Base):-
+    arm64_prel32_run(Base,EA), split_load(_,_,Base,_), !arm64_prel32_bad_run(Base).
+
 arm64_prel32_ambiguous(EA):-
     arm64_prel32_anonymous(EA,B1), arm64_prel32_anonymous(EA,B2), B1 != B2.
 arm64_reltable_field(EA,Base):- arm64_named_reltable_field(EA,Base).

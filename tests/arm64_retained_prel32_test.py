@@ -123,6 +123,43 @@ class RetainedArmPrel32Test(unittest.TestCase):
             self.assertEqual(read_table(root/'input','anonymous_table'),
                              read_table(root/'moved','anonymous_table'))
 
+    def section_table(self):
+        """All fields name sections, and the load and the addition have other instructions between them."""
+        source = SOURCE.replace('reltable.test', 'section_table').replace('.type section_table,%object', '.global section_table')
+        source = source.replace('.size section_table,.-section_table', '')
+        for name in ('backward', 'forward'):
+            source = source.replace(f' .word {name}-', f' .word .L{name}-').replace(f'\n{name}:', f'\n.L{name}:\n{name}:')
+        return source.replace(' mov x0,#0\n', """ mov x20,x0
+ mov w8,#1
+ mov w0,#24
+ ldrsw x21,[x20,w8,uxtw #2]
+ bl other
+ add x1,x20,x21
+ mov x0,#0
+""", 1).replace('.size _start,.-_start', '.size _start,.-_start\n.type other,%function\nother: ret\n.size other,.-other')
+
+    def test_table_of_section_targets_and_relayout(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);m=self.lift(root,source=self.section_table()).modules[0]
+            named=[line for line in run(['readelf','-rW',root/'input']).stdout.splitlines() if 'R_AARCH64_PREL32' in line and 'control' not in line]
+            self.assertTrue(all(re.search(r' \.(targets|rodata)\S* \+', line) for line in named[:3]),named)
+            fields=self.fields(m,'section_table');base=next(m.symbols_named('section_table')).referent.address
+            for e in fields:
+                self.assertIsInstance(e,gtirb.SymAddrAddr)
+                self.assertEqual((e.scale,e.offset,e.symbol2.referent.address),(1,0,base))
+            run(['/opt/teapot-frontend/bin/gtirb-pprinter','--ir',root/'lift.gtirb',
+                 '--asm',root/'out.S','--policy','complete','--shared','no'])
+            run(['aarch64-linux-gnu-gcc','-nostdlib','-no-pie','-Wa,--fatal-warnings',
+                 '-Wl,--section-start=.rodata=0x700000','-Wl,--section-start=.targets.back=0x490000',
+                 '-Wl,--section-start=.targets.front=0x610000',root/'out.S','-o',root/'moved'])
+            self.assertEqual(read_table(root/'input','section_table'),read_table(root/'moved','section_table'))
+
+    def test_table_with_two_named_places_stays_raw(self):
+        source=self.section_table().replace(' mov w8,#1\n',' mov w8,#1\n adrp x3,section_table+4\n add x3,x3,:lo12:section_table+4\n')
+        with tempfile.TemporaryDirectory() as d:
+            fields=self.fields(self.lift(Path(d),source=source).modules[0],'section_table')
+            self.assertFalse(any(isinstance(e,gtirb.SymAddrAddr) for e in fields))
+
     def test_unproved_section_target_stays_raw(self):
         source=SOURCE.replace('control_string: .asciz "raw control"',
             'control_string: .asciz "raw control"\n.global unknown_table\nunknown_table: .word .Lsection_target-unknown_table')
