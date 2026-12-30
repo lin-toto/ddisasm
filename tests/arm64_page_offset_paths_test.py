@@ -173,6 +173,64 @@ LANDING_PAD = START + """
     end_sites:
 """ + DATA
 
+# The page is live over a call that throws, into the landing pad, and its low half is there. At the call of
+# __stack_chk_fail in the same range the register has a pointer. {THROWER} stands for the unwinder, too.
+THROW = START + """
+    .type __stack_chk_fail,%function
+    __stack_chk_fail:
+        brk #1000
+    .size __stack_chk_fail,.-__stack_chk_fail
+    .type {THROWER},%function
+    {THROWER}:
+        cbz x0,1f
+        adr x9,landing
+        br x9
+    1:
+        ret
+    .size {THROWER},.-{THROWER}
+    .type pick,%function
+    pick:
+        .cfi_startproc
+        .cfi_personality 0x1b,pointer
+        .cfi_lsda 0x1b,lsda
+        stp x27,x30,[sp,#-16]!
+        .cfi_def_cfa_offset 16
+        .cfi_offset 30,-8
+    try:
+        cmp x0,#1
+        b.eq other
+        adrp x27,target
+        bl {THROWER}
+        {RETURNED}
+    other:
+        bl pointer
+        mov x27,x0
+        cbz x27,fail
+        ldr w0,[x27]
+        b done
+    fail:
+        bl __stack_chk_fail
+    end_try:
+    landing:
+        add x1,x27,:lo12:target
+        ldr w0,[x1]
+    done:
+        ldp x27,x30,[sp],#16
+        ret
+        .cfi_endproc
+    .size pick,.-pick
+    .section .gcc_except_table,"a",%progbits
+    lsda:
+        .byte 0xff,0xff,1
+        .uleb128 end_sites-sites
+    sites:
+        .uleb128 try-pick
+        .uleb128 end_try-try
+        .uleb128 landing-pick
+        .uleb128 0
+    end_sites:
+""" + DATA
+
 # Entry 1 is negative. Read without its sign it denotes `other_use`.
 SIGNED_TABLE = START + """
     .type pick,%function
@@ -282,6 +340,12 @@ class Arm64PageOffsetPathsTest(unittest.TestCase):
 
     def test_only_unwinding_calls_reach_a_landing_pad(self):
         self.check_moved(LANDING_PAD)
+
+    def test_a_throw_reaches_its_landing_pad(self):
+        for thrower, returned in (("__cxa_throw", ""), ("__cxa_rethrow", ""), ("_ZSt20__throw_length_errorPKc", ""),
+                                  ("may_throw", "mov w0,#37\n b done")):
+            with self.subTest(thrower):
+                self.check_moved(THROW.replace("{THROWER}", thrower).replace("{RETURNED}", returned))
 
     def test_negative_jump_table_entry_has_one_target(self):
         self.check_moved(SIGNED_TABLE)
